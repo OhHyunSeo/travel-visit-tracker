@@ -248,6 +248,19 @@ gate. The `pan-start/` observation after a correction must independently meet
 the existing start checks before south or return gestures. Replay reselects the
 correction from the saved first center and compares that decision to the record.
 
+For the separate 189px diagnostic, use `--rn-observe-coarse-return` with
+`--rn-row-pan` and omit `--rn-midpoint-return`. Replay with `--row-pan
+--observe-coarse-return`. The midpoint start, stable source and southern tile
+checks still apply. A stable passive snapshot must be within 4 vertical pixels
+of the saved −176.639647px error, within 2 horizontal pixels of the prepared
+start, and within 0.25px per axis of the preceding southern snapshot. The
+runner then sends one 500ms swipe from `(360, 614)` to `(360, 803)` and measures
+the passive response before reasserting zoom. It records the residual and tile
+overlaps. With a 0.25px margin, a response can suggest a future direct trial
+within the existing 2px/80% thresholds or a trial reaching the existing fine
+stage. This observation never sends the fine gesture or changes the original
+190–192px gate. The usual final storage and request checks run independently.
+
 `--rn-small-pan --rn-horizontal-small-pan` selects a separate observation plan
 on the same 720×1280 zoom-9 fixture. Replay with `--small-pan --horizontal-small-pan`.
 After the 168px preparation swipe, run a no-input control, the left/right 12px
