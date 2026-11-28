@@ -2,21 +2,31 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { regions } from '../src/data/regions';
 import { createBackgroundMapPackMetadata } from '../src/domain/backgroundMapPack';
 import { planBackgroundMap } from '../src/domain/backgroundMapPlan';
-import { recoverInstalledBackgroundMapOperation } from '../src/services/backgroundMapRecovery.native';
+import {
+  canPrepareInstalledBackgroundMapPack,
+  prepareInstalledBackgroundMapPack,
+  recoverInstalledBackgroundMapOperation,
+} from '../src/services/backgroundMapRecovery.native';
 
 const native = vi.hoisted(() => ({
+  platform: { OS: 'ios' },
+  modules: { TripPaintingOfflineMaps: undefined as { prepareInactivePack?: ReturnType<typeof vi.fn> } | undefined },
   get: vi.fn(),
   getPacks: vi.fn(),
   getPackStatus: vi.fn(),
+  prepareInactivePack: vi.fn(),
+  openRepository: vi.fn(),
   current: vi.fn(),
+  preparedDownloadRecord: vi.fn(),
   bindPack: vi.fn(),
 }));
-vi.mock('react-native', () => ({ TurboModuleRegistry: { get: native.get } }));
+vi.mock('react-native', () => ({
+  Platform: native.platform,
+  NativeModules: native.modules,
+  TurboModuleRegistry: { get: native.get },
+}));
 vi.mock('../src/storage/database', () => ({
-  getBackgroundMapOperationRepository: async () => ({
-    current: native.current,
-    bindPack: native.bindPack,
-  }),
+  getBackgroundMapOperationRepository: native.openRepository,
 }));
 
 const id = '6800ff32-85b5-479a-a4bb-64929a6d5a80';
@@ -40,10 +50,59 @@ const complete = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  native.platform.OS = 'ios';
+  native.modules.TripPaintingOfflineMaps = { prepareInactivePack: native.prepareInactivePack };
+  native.openRepository.mockResolvedValue({
+    current: native.current,
+    bindPack: native.bindPack,
+    preparedDownloadRecord: native.preparedDownloadRecord,
+  });
   native.current.mockResolvedValue({ metadata, packId: null });
   native.bindPack.mockResolvedValue(true);
   native.get.mockReturnValue({ getPacks: native.getPacks, getPackStatus: native.getPackStatus });
   native.getPackStatus.mockResolvedValue(complete);
+});
+
+describe('explicit installed background map pack preparation', () => {
+  it.each(['Android', 'missing iOS method'] as const)(
+    'returns unavailable before touching SQLite or MapLibre on %s',
+    async (condition) => {
+      if (condition === 'Android') native.platform.OS = 'android';
+      else native.modules.TripPaintingOfflineMaps = {};
+
+      expect(canPrepareInstalledBackgroundMapPack()).toBe(false);
+      await expect(prepareInstalledBackgroundMapPack()).resolves.toEqual({ kind: 'unavailable' });
+      expect(native.openRepository).not.toHaveBeenCalled();
+      expect(native.get).not.toHaveBeenCalled();
+      expect(native.prepareInactivePack).not.toHaveBeenCalled();
+    },
+  );
+
+  it('sends the stored style and metadata to iOS only when preparation is explicitly called', async () => {
+    const styleJson = '{\n  "version": 8,\n  "sources": {}\n}';
+    const metadataJSON = JSON.stringify(metadata);
+    native.preparedDownloadRecord.mockResolvedValue({ styleJson, metadata: metadataJSON });
+    native.getPacks.mockResolvedValue([]);
+    native.prepareInactivePack.mockImplementation(async () => {
+      native.getPacks.mockResolvedValue([pack]);
+      return { kind: 'prepared', packId: id };
+    });
+
+    vi.resetModules();
+    const service = await import('../src/services/backgroundMapRecovery.native');
+    expect(service.canPrepareInstalledBackgroundMapPack()).toBe(true);
+    expect(native.openRepository).not.toHaveBeenCalled();
+    expect(native.get).not.toHaveBeenCalled();
+    expect(native.prepareInactivePack).not.toHaveBeenCalled();
+
+    await expect(service.recoverInstalledBackgroundMapOperation()).resolves.toEqual({ kind: 'awaiting-pack' });
+    expect(native.prepareInactivePack).not.toHaveBeenCalled();
+    expect(native.preparedDownloadRecord).not.toHaveBeenCalled();
+
+    await expect(service.prepareInstalledBackgroundMapPack()).resolves.toEqual({ kind: 'prepared', packId: id });
+    expect(native.prepareInactivePack).toHaveBeenCalledExactlyOnceWith(styleJson, metadataJSON);
+    expect(native.bindPack).toHaveBeenCalledExactlyOnceWith(metadata, id);
+  });
 });
 
 describe('installed background map recovery', () => {

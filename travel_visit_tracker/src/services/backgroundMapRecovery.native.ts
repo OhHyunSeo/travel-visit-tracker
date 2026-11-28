@@ -1,10 +1,36 @@
-import { TurboModuleRegistry, type TurboModule } from 'react-native';
+import { NativeModules, Platform, TurboModuleRegistry, type TurboModule } from 'react-native';
 import { getBackgroundMapOperationRepository } from '../storage/database';
-import { recoverBackgroundMapOperation } from './backgroundMapOperation';
+import {
+  prepareInactiveBackgroundMapPack,
+  recoverBackgroundMapOperation,
+} from './backgroundMapOperation';
 
 interface NativeOfflineMaps extends TurboModule {
   getPacks(): Promise<unknown>;
   getPackStatus(id: string): Promise<unknown>;
+}
+
+type PackPreparationModule = {
+  prepareInactivePack(styleJSON: string, metadataJSON: string): Promise<unknown>;
+};
+
+function nativePackPreparation(): PackPreparationModule | undefined {
+  if (Platform.OS !== 'ios') return undefined;
+  const module = NativeModules.TripPaintingOfflineMaps;
+  return typeof module?.prepareInactivePack === 'function' ? module : undefined;
+}
+
+export function canPrepareInstalledBackgroundMapPack() {
+  return nativePackPreparation() !== undefined;
+}
+
+export async function prepareInstalledBackgroundMapPack() {
+  const module = nativePackPreparation();
+  if (!module) return { kind: 'unavailable' as const };
+  const repository = await getBackgroundMapOperationRepository();
+  return prepareInactiveBackgroundMapPack(repository, listNativePacks, (style, metadata) =>
+    module.prepareInactivePack(style, metadata),
+  );
 }
 
 function nativeOfflineMaps() {

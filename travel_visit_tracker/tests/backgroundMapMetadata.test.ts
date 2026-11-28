@@ -4,6 +4,7 @@ import { regions } from '../src/data/regions';
 import {
   decideBackgroundMapStart,
   prepareBackgroundMapOperation,
+  prepareInactiveBackgroundMapPack,
   recoverBackgroundMapStyle,
   recoverPreparedBackgroundMapDownload,
   registerPreparedBackgroundMapStyle,
@@ -268,6 +269,7 @@ describe('checking whether a prepared background map can start', () => {
     const store = {
       current: vi.fn().mockResolvedValue({ metadata: prepared.metadata, packId: null }),
       preparedDownloadRecord: vi.fn().mockResolvedValue(record),
+      bindPack: vi.fn().mockResolvedValue(true),
     };
     const pack = { id: packId, bounds: prepared.requestScope.plan.bounds, metadata: prepared.metadata };
     return { bytes: source.bytes, prepared, record, store, pack };
@@ -324,6 +326,122 @@ describe('checking whether a prepared background map can start', () => {
       ...record, styleJson: `${record.styleJson} `,
     });
     await expect(decideBackgroundMapStart(store, bytes, digest, list)).resolves.toEqual({ kind: 'changed' });
+  });
+
+  describe('preparing an inactive native pack', () => {
+    it('passes the exact saved bytes to native and binds only after a fresh matching listing', async () => {
+      const { prepared, record, store, pack } = await preparedFixture();
+      let packs: readonly (typeof pack)[] = [];
+      const list = vi.fn(async () => packs);
+      const native = vi.fn(async () => {
+        packs = [pack];
+        return { kind: 'prepared', packId };
+      });
+
+      await expect(prepareInactiveBackgroundMapPack(store, list, native)).resolves.toEqual({ kind: 'prepared', packId });
+      expect(native).toHaveBeenCalledExactlyOnceWith(record.styleJson, record.metadata);
+      expect(store.bindPack).toHaveBeenCalledExactlyOnceWith(prepared.metadata, packId);
+      const [nativeCall] = native.mock.invocationCallOrder;
+      const [bindCall] = store.bindPack.mock.invocationCallOrder;
+      expect(list.mock.invocationCallOrder[0]).toBeLessThan(nativeCall);
+      expect(list.mock.invocationCallOrder.at(-1)).toBeGreaterThan(nativeCall);
+      expect(list.mock.invocationCallOrder.at(-1)).toBeLessThan(bindCall);
+    });
+
+    it('recovers an exact previously created pack without asking native to create again', async () => {
+      const { prepared, store, pack } = await preparedFixture();
+      const list = vi.fn().mockResolvedValue([pack]);
+      const native = vi.fn();
+
+      await expect(prepareInactiveBackgroundMapPack(store, list, native)).resolves.toEqual({ kind: 'found', packId });
+      expect(store.bindPack).toHaveBeenCalledExactlyOnceWith(prepared.metadata, packId);
+      expect(native).not.toHaveBeenCalled();
+    });
+
+    it('does not create a pack when there is no preparation or a recorded pack disappeared', async () => {
+      const { prepared, store } = await preparedFixture();
+      const list = vi.fn().mockResolvedValue([]);
+      const native = vi.fn();
+      store.current.mockResolvedValueOnce(null);
+
+      await expect(prepareInactiveBackgroundMapPack(store, list, native)).resolves.toEqual({ kind: 'idle' });
+      expect(list).not.toHaveBeenCalled();
+
+      store.current.mockResolvedValue({ metadata: prepared.metadata, packId });
+      await expect(prepareInactiveBackgroundMapPack(store, list, native)).resolves.toEqual({ kind: 'missing-pack', packId });
+      expect(native).not.toHaveBeenCalled();
+      expect(store.bindPack).not.toHaveBeenCalled();
+    });
+
+    it.each(['busy', 'unavailable', 'conflict'] as const)(
+      'keeps native %s without binding any pack',
+      async (kind) => {
+        const { store } = await preparedFixture();
+        const list = vi.fn().mockResolvedValue([]);
+        const native = vi.fn().mockResolvedValue({ kind });
+
+        await expect(prepareInactiveBackgroundMapPack(store, list, native)).resolves.toEqual({ kind });
+        expect(store.bindPack).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['invalid token', 'missing pack', 'different pack id', 'duplicate pack'] as const)(
+      'rejects %s after the native handoff without writing a pack id',
+      async (scenario) => {
+        const { store, pack } = await preparedFixture();
+        let packs: readonly (typeof pack)[] = [];
+        const list = vi.fn(async () => packs);
+        const native = vi.fn(async () => {
+          if (scenario === 'invalid token') return { kind: 'prepared', packId: 'invalid-id' };
+          if (scenario === 'different pack id') packs = [{ ...pack, id: operationId }];
+          if (scenario === 'duplicate pack') packs = [pack, { ...pack, id: operationId }];
+          return { kind: 'prepared', packId };
+        });
+
+        await expect(prepareInactiveBackgroundMapPack(store, list, native)).resolves.toEqual({ kind: 'conflict' });
+        expect(native).toHaveBeenCalledTimes(1);
+        expect(store.bindPack).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not bind a successful native result if the saved row changes during the handoff', async () => {
+      const { record, store, pack } = await preparedFixture();
+      let packs: readonly (typeof pack)[] = [];
+      const list = vi.fn(async () => packs);
+      const native = vi.fn(async () => {
+        store.preparedDownloadRecord.mockResolvedValue({ ...record, styleJson: `${record.styleJson} ` });
+        packs = [pack];
+        return { kind: 'prepared', packId };
+      });
+
+      await expect(prepareInactiveBackgroundMapPack(store, list, native)).resolves.toEqual({ kind: 'conflict' });
+      expect(store.bindPack).not.toHaveBeenCalled();
+    });
+
+    it('allows one native handoff for concurrent calls using the same repository', async () => {
+      const { store, pack } = await preparedFixture();
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      let packs: readonly (typeof pack)[] = [];
+      const list = vi.fn(async () => packs);
+      const native = vi.fn(async () => {
+        entered.resolve();
+        await finish.promise;
+        packs = [pack];
+        return { kind: 'prepared', packId };
+      });
+
+      const pending = prepareInactiveBackgroundMapPack(store, list, native);
+      await entered.promise;
+      try {
+        await expect(prepareInactiveBackgroundMapPack(store, list, native)).resolves.toEqual({ kind: 'busy' });
+      } finally {
+        finish.resolve();
+      }
+      await expect(pending).resolves.toEqual({ kind: 'prepared', packId });
+      expect(native).toHaveBeenCalledTimes(1);
+      expect(store.bindPack).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

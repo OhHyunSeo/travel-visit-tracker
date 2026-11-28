@@ -15,6 +15,7 @@ const sources = [
   'TripPaintingMapHTTPExchange.swift',
   'TripPaintingMapRequestQueue.swift',
   'TripPaintingMapQueuedResource.swift',
+  'TripPaintingMapProvisioning.swift',
   'TripPaintingOfflineMapRequestGuard.swift',
   'TripPaintingOfflineMaps.m',
 ];

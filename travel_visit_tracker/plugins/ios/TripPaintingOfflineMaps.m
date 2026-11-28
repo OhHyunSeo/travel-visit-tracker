@@ -32,4 +32,19 @@ RCT_REMAP_METHOD(registerPreparedStyle,
             [TripPaintingMapBootstrap registerPreparedStyle:scopeJSON styleJSON:styleJSON metadataJSON:metadataJSON] : nil);
 }
 
+RCT_REMAP_METHOD(prepareInactivePack,
+                 prepareInactivePack:(NSString *)styleJSON
+                 metadataJSON:(NSString *)metadataJSON
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject) {
+  if (!styleJSON || !metadataJSON) {
+    resolve(@{ @"kind": @"unavailable" });
+    return;
+  }
+  [TripPaintingMapProvisioning prepareInactivePack:styleJSON metadataJSON:metadataJSON
+                                         completion:^(NSDictionary<NSString *, NSString *> *result) {
+    resolve(result);
+  }];
+}
+
 @end

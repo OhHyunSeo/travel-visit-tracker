@@ -58,6 +58,18 @@ struct TripPaintingMapRequestScope: Equatable {
     let attribution: String
   }
 
+  fileprivate struct StyleFields {
+    let root: [String: Any]
+    let sources: [String: [String: Any]]
+    let vector: [String: Any]
+    let raster: [String: Any]
+    let vectorTemplate: String
+    let rasterTemplate: String
+    let glyphs: String
+    let sprite: String
+    let fontStacks: [String]
+  }
+
   private struct Payload: Codable, Equatable {
     let schemaVersion: Int
     let origin: String
@@ -81,6 +93,8 @@ struct TripPaintingMapRequestScope: Equatable {
   fileprivate static let providerOrigin = "https://tiles.openfreemap.org"
   private static let coordinateTemplate = "{z}/{x}/{y}"
   private static let fontStacks = ["Noto Sans Regular", "Noto Sans Italic", "Noto Sans Bold"]
+  private static let policyLimits = Limits(maxTileAttempts: 2_500, maxBodyBytes: 50_000_000,
+                                           maxConcurrentRequests: 4)
   private static let mercatorLimit = atan(sinh(Double.pi)) * 180 / Double.pi
 
   private let payload: Payload
@@ -89,6 +103,9 @@ struct TripPaintingMapRequestScope: Equatable {
   var operationId: String { payload.operationId }
   var localStyleSha256: String { payload.localStyleSha256 }
   var limits: Limits { payload.limits }
+  var bounds: [Double] { plan.bounds }
+  var minZoom: Int { plan.minZoom }
+  var maxZoom: Int { plan.maxZoom }
 
   func identityHash() -> String? {
     let encoder = JSONEncoder()
@@ -97,24 +114,47 @@ struct TripPaintingMapRequestScope: Equatable {
   }
 
   static func validate(_ json: String, styleJSON: String) -> Self? {
-    guard json.utf8.count <= 16 * 1024, styleJSON.utf8.count <= 96 * 1024,
-          let payload = try? JSONDecoder().decode(Payload.self, from: Data(json.utf8))
+    guard json.utf8.count <= 16 * 1024, styleJSON.utf8.count <= 96 * 1024 else { return nil }
+    let data = Data(styleJSON.utf8)
+    guard let payload = try? JSONDecoder().decode(Payload.self, from: Data(json.utf8)),
+          let style = readStyle(data)
     else { return nil }
     let scope = Self(payload: payload)
-    return scope.hasValidPolicy() && scope.hasValidPlan() && scope.matchesStyle(Data(styleJSON.utf8)) ? scope : nil
+    return scope.matchesPreparedStyle(style, data: data) ? scope : nil
   }
 
   static func validatePrepared(_ json: String, styleJSON: String, metadataJSON: String) -> Self? {
-    guard metadataJSON.utf8.count <= 20_000,
+    guard let (metadata, plan) = readMetadata(metadataJSON),
           let scope = validate(json, styleJSON: styleJSON),
-          let metadata = try? JSONDecoder().decode(PackMetadata.self, from: Data(metadataJSON.utf8)),
-          metadata.kind == "trip-painting-background-map", metadata.schemaVersion == 1,
           metadata.operationId == scope.operationId, metadata.localStyleSha256 == scope.localStyleSha256,
           metadata.tileJsonSha256 == scope.payload.tileJsonSha256,
-          let plan = try? JSONDecoder().decode(Plan.self, from: Data(metadata.plan.utf8)),
           plan == scope.plan
     else { return nil }
     return scope
+  }
+
+  fileprivate static func reconstructPrepared(styleJSON: String, metadataJSON: String) -> (Self, StyleFields)? {
+    guard styleJSON.utf8.count <= 96 * 1024 else { return nil }
+    let data = Data(styleJSON.utf8)
+    guard let (metadata, plan) = readMetadata(metadataJSON), let style = readStyle(data) else { return nil }
+    let resources = Resources(vector: style.vectorTemplate, raster: style.rasterTemplate, glyphs: style.glyphs,
+                              fontStacks: style.fontStacks, sprite: style.sprite)
+    let scope = Self(payload: Payload(schemaVersion: 1, origin: providerOrigin, operationId: metadata.operationId,
+                                      localStyleSha256: metadata.localStyleSha256, tileJsonSha256: metadata.tileJsonSha256,
+                                      plan: plan, resources: resources, limits: policyLimits))
+    return scope.matchesPreparedStyle(style, data: data) ? (scope, style) : nil
+  }
+
+  private static func readMetadata(_ json: String) -> (PackMetadata, Plan)? {
+    guard json.utf8.count <= 20_000 else { return nil }
+    let data = Data(json.utf8)
+    guard let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          Set(fields.keys) == ["kind", "schemaVersion", "operationId", "plan", "tileJsonSha256", "localStyleSha256"],
+          let metadata = try? JSONDecoder().decode(PackMetadata.self, from: data),
+          metadata.kind == "trip-painting-background-map", metadata.schemaVersion == 1,
+          let plan = try? JSONDecoder().decode(Plan.self, from: Data(metadata.plan.utf8))
+    else { return nil }
+    return (metadata, plan)
   }
 
   private static func matches(_ value: String, _ pattern: String) -> Bool {
@@ -124,10 +164,8 @@ struct TripPaintingMapRequestScope: Equatable {
   private func hasValidPolicy() -> Bool {
     let digest = "[a-f0-9]{64}"
     let origin = payload.origin
-    let limits = payload.limits
     guard payload.schemaVersion == 1, origin == Self.providerOrigin,
-          limits.maxTileAttempts == 2_500, limits.maxBodyBytes == 50_000_000,
-          limits.maxConcurrentRequests == 4,
+          limits == Self.policyLimits,
           Self.matches(operationId, "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"),
           Self.matches(localStyleSha256, digest), Self.matches(payload.tileJsonSha256, digest),
           Self.matches(plan.revision.styleSha256, digest),
@@ -178,26 +216,34 @@ struct TripPaintingMapRequestScope: Equatable {
                  count: (maxX - minX + 1) * (maxY - minY + 1))
   }
 
-  private func matchesStyle(_ data: Data) -> Bool {
-    guard Self.sha256(data) == localStyleSha256,
+  fileprivate static func readStyle(_ data: Data) -> StyleFields? {
+    guard data.count <= 96 * 1024,
           let style = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           Set(style.keys) == ["version", "glyphs", "sprite", "sources", "layers"],
-          style["version"] as? Int == 8, style["glyphs"] as? String == resources.glyphs,
-          style["sprite"] as? String == resources.sprite,
+          style["version"] as? Int == 8, let glyphs = style["glyphs"] as? String,
+          let sprite = style["sprite"] as? String,
           let layers = style["layers"] as? [[String: Any]], !layers.isEmpty,
           let sources = style["sources"] as? [String: [String: Any]],
           Set(sources.keys) == ["openmaptiles", "ne2_shaded"],
           let vector = sources["openmaptiles"], vector["type"] as? String == "vector",
           Set(vector.keys) == ["type", "tiles", "scheme", "bounds", "minzoom", "maxzoom", "attribution"],
-          vector["scheme"] as? String == "xyz", vector["tiles"] as? [String] == [resources.vector],
-          coversPlan(vector),
+          vector["scheme"] as? String == "xyz", let vectorTiles = vector["tiles"] as? [String],
+          vectorTiles.count == 1,
           let raster = sources["ne2_shaded"], raster["type"] as? String == "raster",
           Set(raster.keys) == ["type", "tiles", "maxzoom", "tileSize"],
-          raster["tiles"] as? [String] == [resources.raster],
+          let rasterTiles = raster["tiles"] as? [String], rasterTiles.count == 1,
           raster["maxzoom"] as? Int == 6, raster["tileSize"] as? Int == 256
-    else { return false }
+    else { return nil }
     let explicitFonts = layers.compactMap { ($0["layout"] as? [String: Any])?["text-font"] as? [String] }
-    return resources.fontStacks == Self.fontStacks.filter { explicitFonts.contains([$0]) }
+    return StyleFields(root: style, sources: sources, vector: vector, raster: raster,
+                       vectorTemplate: vectorTiles[0], rasterTemplate: rasterTiles[0], glyphs: glyphs,
+                       sprite: sprite, fontStacks: fontStacks.filter { explicitFonts.contains([$0]) })
+  }
+
+  private func matchesPreparedStyle(_ style: StyleFields, data: Data) -> Bool {
+    hasValidPolicy() && hasValidPlan() && Self.sha256(data) == localStyleSha256 && coversPlan(style.vector)
+      && resources.vector == style.vectorTemplate && resources.raster == style.rasterTemplate
+      && resources.glyphs == style.glyphs && resources.sprite == style.sprite && resources.fontStacks == style.fontStacks
   }
 
   private static func sha256(_ data: Data) -> String {
@@ -265,12 +311,23 @@ struct TripPaintingMapOperationRoute {
   init?(scopeJSON: String, styleJSON: String, metadataJSON: String) {
     guard let scope = TripPaintingMapRequestScope.validatePrepared(scopeJSON, styleJSON: styleJSON,
                                                                   metadataJSON: metadataJSON),
-          var style = (try? JSONSerialization.jsonObject(with: Data(styleJSON.utf8))) as? [String: Any],
-          var sources = style["sources"] as? [String: [String: Any]],
-          var vector = sources["openmaptiles"], let vectorTemplate = (vector["tiles"] as? [String])?.first,
-          var raster = sources["ne2_shaded"], let rasterTemplate = (raster["tiles"] as? [String])?.first,
-          let glyphs = style["glyphs"] as? String, let sprite = style["sprite"] as? String
+          let style = TripPaintingMapRequestScope.readStyle(Data(styleJSON.utf8))
     else { return nil }
+    self.init(scope: scope, style: style)
+  }
+
+  init?(styleJSON: String, metadataJSON: String) {
+    guard let (scope, style) = TripPaintingMapRequestScope.reconstructPrepared(styleJSON: styleJSON,
+                                                                              metadataJSON: metadataJSON)
+    else { return nil }
+    self.init(scope: scope, style: style)
+  }
+
+  private init?(scope: TripPaintingMapRequestScope, style fields: TripPaintingMapRequestScope.StyleFields) {
+    var style = fields.root
+    var sources = fields.sources
+    var vector = fields.vector
+    var raster = fields.raster
 
     let root = "https://\(Self.host)/v2/\(scope.operationId)/\(scope.localStyleSha256)"
     let resourcePrefix = "\(root)/resource"
@@ -278,13 +335,13 @@ struct TripPaintingMapOperationRoute {
       // The prepared scope already checked the exact provider prefix and all four templates.
       resourcePrefix + providerAddress.dropFirst(TripPaintingMapRequestScope.providerOrigin.count)
     }
-    vector["tiles"] = [operationAddress(vectorTemplate)]
-    raster["tiles"] = [operationAddress(rasterTemplate)]
+    vector["tiles"] = [operationAddress(fields.vectorTemplate)]
+    raster["tiles"] = [operationAddress(fields.rasterTemplate)]
     sources["openmaptiles"] = vector
     sources["ne2_shaded"] = raster
     style["sources"] = sources
-    style["glyphs"] = operationAddress(glyphs)
-    style["sprite"] = operationAddress(sprite)
+    style["glyphs"] = operationAddress(fields.glyphs)
+    style["sprite"] = operationAddress(fields.sprite)
 
     guard let styleURL = URL(string: "\(root)/style.json"),
           let bytes = try? JSONSerialization.data(withJSONObject: style, options: [.sortedKeys, .withoutEscapingSlashes])

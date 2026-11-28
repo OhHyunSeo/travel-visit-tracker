@@ -1,4 +1,5 @@
 import {
+  backgroundMapUuid,
   createBackgroundMapPackMetadata,
   findBackgroundMapPack,
   readBackgroundMapPackMetadata,
@@ -58,6 +59,7 @@ type PreparedBackgroundMapDownload = Readonly<{
 
 type PreparedDownloadStore = Pick<BackgroundMapOperationRepository, 'preparedDownloadRecord'>;
 type SavedPreparationStore = PreparedDownloadStore & Pick<BackgroundMapOperationRepository, 'current'>;
+const preparingPacks = new WeakSet<SavedPreparationStore>();
 
 function localBackgroundMapStyleAddress(metadata: BackgroundMapPackMetadata): string {
   const { operationId, localStyleSha256 } = metadata;
@@ -225,6 +227,68 @@ export type BackgroundMapOperationStatus =
   | { kind: 'missing-pack'; packId: string }
   | { kind: 'conflict' }
   | { kind: 'found'; packId: string };
+
+export type BackgroundMapInactivePackResult =
+  | Exclude<BackgroundMapOperationStatus, { kind: 'awaiting-pack' }>
+  | { kind: 'prepared'; packId: string }
+  | { kind: 'busy' | 'unavailable' };
+
+/** Attach an already prepared operation to an inactive SDK pack. Never resume a download here. */
+export async function prepareInactiveBackgroundMapPack(
+  store: SavedPreparationStore & OperationStore,
+  listPacks: () => Promise<readonly Pack[]>,
+  prepareNative: (styleJSON: string, metadataJSON: string) => Promise<unknown>,
+): Promise<BackgroundMapInactivePackResult> {
+  if (preparingPacks.has(store)) return { kind: 'busy' };
+  preparingPacks.add(store);
+  try {
+    const current = await store.current();
+    if (!current) return { kind: 'idle' };
+    const { metadata, packId } = current;
+    const match = findBackgroundMapPack(await listPacks(), metadata, packId ?? undefined);
+    if (!sameBackgroundMapOperation(current, await store.current())) return { kind: 'conflict' };
+    if (match.kind === 'conflict') return match;
+    if (match.kind === 'found') {
+      if (packId === match.packId) return match;
+      return (await store.bindPack(metadata, match.packId)) ? match : { kind: 'conflict' };
+    }
+    if (packId) return { kind: 'missing-pack', packId };
+
+    const record = await store.preparedDownloadRecord(metadata);
+    if (!record) return { kind: 'unavailable' };
+    const metadataJSON = JSON.stringify(metadata);
+    if (record.metadata !== metadataJSON) return { kind: 'conflict' };
+    const raw = await prepareNative(record.styleJson, record.metadata);
+    if (!raw || typeof raw !== 'object') return { kind: 'conflict' };
+    const native = raw as Record<string, unknown>;
+    const kind = native.kind;
+    if (kind === 'busy' || kind === 'unavailable' || kind === 'conflict') return { kind };
+    const newId = native.packId;
+    if (kind !== 'prepared' || typeof newId !== 'string' || !backgroundMapUuid.test(newId))
+      return { kind: 'conflict' };
+
+    // Reconcile the SDK list again. A bridge callback alone is not proof of a matching pack.
+    const created = findBackgroundMapPack(await listPacks(), metadata, newId);
+    const latest = await store.current();
+    if (
+      created.kind !== 'found' ||
+      !latest ||
+      JSON.stringify(latest.metadata) !== metadataJSON ||
+      (latest.packId !== null && latest.packId !== newId)
+    )
+      return { kind: 'conflict' };
+    if (latest.packId === newId) return created;
+
+    const latestRecord = await store.preparedDownloadRecord(metadata);
+    if (latestRecord?.metadata !== record.metadata || latestRecord.styleJson !== record.styleJson)
+      return { kind: 'conflict' };
+    return (await store.bindPack(metadata, newId))
+      ? { kind: 'prepared', packId: newId }
+      : { kind: 'conflict' };
+  } finally {
+    preparingPacks.delete(store);
+  }
+}
 
 export type BackgroundMapStartDecision =
   | Exclude<BackgroundMapOperationStatus, { kind: 'awaiting-pack' }>
