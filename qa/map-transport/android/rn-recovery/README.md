@@ -71,7 +71,11 @@ with `--zoom 9`. These trials verify separate fixed-zoom packs.
 
 `--rn-multi-zoom --rn-reopen --rn-product-tab --rn-source-bounds` uses one
 pack with the zoom-eight and zoom-nine tiles. Use the pinned three-connection
-relay built from `sdk-smoke/FixtureLoopbackRelay.java`. The download must link
+relay built from `sdk-smoke/FixtureLoopbackRelay.java`. The current build
+forwards up to three TLS connections independently within one 30-second
+deadline, so an open connection cannot block acceptance of the next tile.
+The earlier pinned relay remains available for repeatability of old fixtures.
+The download must link
 both distinct tile coordinates to the same region and report three resources,
 two tiles and three request reservations. After stopping the server, the runner
 reopens the same installation, drives the product buttons, then moves the

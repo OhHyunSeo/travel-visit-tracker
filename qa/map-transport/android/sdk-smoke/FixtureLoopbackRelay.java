@@ -5,6 +5,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
@@ -32,8 +34,8 @@ public final class FixtureLoopbackRelay {
       } else {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         int connections = "--multi-zoom".equals(args[1]) ? 3 : 2;
-        int bytes = 0;
-        for (int i = 0; i < connections; i++) bytes += relayConnection(listener, upstream, deadline, i == connections - 1);
+        int bytes = connections == 3 ? relayThree(listener, upstream, deadline)
+            : relayConnection(listener, upstream, deadline, false) + relayConnection(listener, upstream, deadline, true);
         System.out.println("RELAY_COMPLETE connections=" + connections + " forwarded=" + bytes);
       }
     }
@@ -48,17 +50,57 @@ public final class FixtureLoopbackRelay {
   private static int relayConnection(ServerSocket listener, InetSocketAddress target, long deadline, boolean last)
       throws IOException, InterruptedException {
     listener.setSoTimeout(remainingMillis(deadline));
-    ExecutorService workers = Executors.newFixedThreadPool(2);
-    try (Socket client = listener.accept(); Socket upstream = new Socket()) {
+    try (Socket client = listener.accept()) {
       if (last) listener.close();
+      return forward(client, target, deadline);
+    }
+  }
+
+  static int relayThree(ServerSocket listener, InetSocketAddress target, long deadline)
+      throws IOException, InterruptedException {
+    // Both tile clients may open TLS before either finishes its exchange.
+    ExecutorService connections = Executors.newFixedThreadPool(3);
+    ExecutorCompletionService<Integer> transfers = new ExecutorCompletionService<>(connections);
+    List<Socket> clients = new ArrayList<>(3);
+    try {
+      while (clients.size() < 3) {
+        listener.setSoTimeout(remainingMillis(deadline));
+        Socket client = listener.accept();
+        clients.add(client);
+        transfers.submit(() -> {
+          try (Socket owned = client) {
+            return forward(owned, target, deadline);
+          }
+        });
+      }
+      listener.close();
+      return await(transfers, deadline) + await(transfers, deadline) + await(transfers, deadline);
+    } finally {
+      connections.shutdownNow();
+      for (Socket client : clients) {
+        try { client.close(); } catch (IOException ignored) { /* Close all captured sockets. */ }
+      }
+      if (!connections.awaitTermination(3, TimeUnit.SECONDS)) throw new IOException("Fixture connections did not terminate");
+    }
+  }
+
+  private static int forward(Socket client, InetSocketAddress target, long deadline)
+      throws IOException, InterruptedException {
+    ExecutorService workers = Executors.newFixedThreadPool(2);
+    try (Socket upstream = new Socket()) {
       upstream.connect(target, Math.min(2_000, remainingMillis(deadline)));
       ExecutorCompletionService<Integer> transfers = new ExecutorCompletionService<>(workers);
       transfers.submit(() -> copy(client, upstream));
       transfers.submit(() -> copy(upstream, client));
       return await(transfers, deadline) + await(transfers, deadline);
     } finally {
-      workers.shutdownNow();
-      if (!workers.awaitTermination(2, TimeUnit.SECONDS)) throw new IOException("Fixture relay workers did not terminate");
+      try {
+        // Closing both ends releases socket reads when a peer misses the deadline.
+        client.close();
+      } finally {
+        workers.shutdownNow();
+        if (!workers.awaitTermination(2, TimeUnit.SECONDS)) throw new IOException("Fixture relay workers did not terminate");
+      }
     }
   }
 

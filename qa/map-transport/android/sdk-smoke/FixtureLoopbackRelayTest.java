@@ -116,6 +116,36 @@ public final class FixtureLoopbackRelayTest {
     System.out.println("Fixture relay PASS: idle deadline closes both sockets");
   }
 
+  private static void concurrentConnections(ExecutorService work) throws Exception {
+    try (ServerSocket listener = listen(); ServerSocket target = listen()) {
+      int port = listener.getLocalPort();
+      Future<Integer> relay = work.submit(() -> FixtureLoopbackRelay.relayThree(listener,
+          (InetSocketAddress) target.getLocalSocketAddress(), System.nanoTime() + TimeUnit.SECONDS.toNanos(5)));
+      try (Socket first = new Socket("127.0.0.1", port); Socket firstUpstream = target.accept();
+           Socket second = new Socket("127.0.0.1", port); Socket secondUpstream = target.accept()) {
+        // Leave the first exchange open while the second completes both directions.
+        second.setSoTimeout(1_000);
+        secondUpstream.setSoTimeout(1_000);
+        second.getOutputStream().write(87);
+        second.shutdownOutput();
+        require(secondUpstream.getInputStream().read() == 87 && secondUpstream.getInputStream().read() == -1,
+            "second connection forwards while first remains open");
+        secondUpstream.getOutputStream().write(91);
+        secondUpstream.shutdownOutput();
+        require(second.getInputStream().read() == 91 && second.getInputStream().read() == -1,
+            "second response is independent of the first exchange");
+        try (Socket third = new Socket("127.0.0.1", port); Socket thirdUpstream = target.accept()) {
+          third.shutdownOutput();
+          thirdUpstream.shutdownOutput();
+        }
+        first.shutdownOutput();
+        firstUpstream.shutdownOutput();
+      }
+      require(relay.get(3, TimeUnit.SECONDS) == 2 && listener.isClosed(), "three connections with bounded traffic");
+    }
+    System.out.println("Fixture relay PASS: a later exchange completes while the first remains open");
+  }
+
   public static void main(String[] args) throws Exception {
     if (args.length != 2) throw new IllegalArgumentException("Usage: FixtureLoopbackRelayTest <fixture.p12> <fixture.der>");
     ExecutorService work = Executors.newSingleThreadExecutor();
@@ -123,6 +153,7 @@ public final class FixtureLoopbackRelayTest {
       tls(work, Path.of(args[0]), Path.of(args[1]));
       byteLimit(work);
       deadline(work);
+      concurrentConnections(work);
     } finally {
       work.shutdownNow();
       require(work.awaitTermination(3, TimeUnit.SECONDS), "host test executor exits");

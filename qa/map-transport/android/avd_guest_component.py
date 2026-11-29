@@ -26,6 +26,7 @@ FIXTURE_RELAY_PATH = '/data/local/tmp/trip-map-transport-relay.jar'
 FIXTURE_RELAY_SHA256 = 'b01869854c2fdc4905c7b28af95af2da7f0c6ca39088e011d7ec4ece63516968'
 RASTER_RELAY_SHA256 = '9bf441df427e903309f459f917f802b8d31c612ccf33c789282fd3f941a02b94'
 MULTI_RELAY_SHA256 = 'aa12987057d53277ad6bb319d4d953cde199e34ef2a76b1414dcd20737fca74f'
+PARALLEL_MULTI_RELAY_SHA256 = '3943e0e76ed0c4d5503b43eb19769bb2654aacfca66d2b1edd6c51cbca87a5e4'
 
 
 def receive_exact(connection, length):
@@ -423,8 +424,10 @@ def stage_relay(key_path, relay, raster_tile, *, multi_zoom=False):
         raise ValueError('Unexpected fixture relay')
     with relay.open('rb') as stream:
         relay_data = stream.read(16_385)
-    relay_hash = MULTI_RELAY_SHA256 if multi_zoom else RASTER_RELAY_SHA256 if raster_tile else FIXTURE_RELAY_SHA256
-    if sha256(relay_data).hexdigest() != relay_hash:
+    allowed_hashes = ((MULTI_RELAY_SHA256, PARALLEL_MULTI_RELAY_SHA256) if multi_zoom else
+                      (RASTER_RELAY_SHA256,) if raster_tile else (FIXTURE_RELAY_SHA256,))
+    relay_hash = sha256(relay_data).hexdigest()
+    if relay_hash not in allowed_hashes:
         raise ValueError('Fixture relay hash changed')
     stage = (f'umask 077; head -c {len(relay_data)} > {FIXTURE_RELAY_PATH} && '
              f'chmod 400 {FIXTURE_RELAY_PATH} && sha256sum {FIXTURE_RELAY_PATH}')
