@@ -47,4 +47,21 @@ RCT_REMAP_METHOD(prepareInactivePack,
   }];
 }
 
+RCT_REMAP_METHOD(resolveCompletedPackStyle,
+                 resolveCompletedPackStyle:(NSString *)packId
+                 styleJSON:(NSString *)styleJSON
+                 metadataJSON:(NSString *)metadataJSON
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject) {
+  if (!packId || !styleJSON || !metadataJSON) {
+    resolve(@{ @"kind": @"unavailable" });
+    return;
+  }
+  [TripPaintingMapProvisioning resolveCompletedPackStyle:packId styleJSON:styleJSON
+                                            metadataJSON:metadataJSON
+                                             completion:^(NSDictionary<NSString *, NSString *> *result) {
+    resolve(result);
+  }];
+}
+
 @end
