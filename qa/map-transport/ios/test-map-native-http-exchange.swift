@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 @main
 enum NativeMapHTTPExchangeProbe {
@@ -13,7 +14,8 @@ enum NativeMapHTTPExchangeProbe {
   static func main() throws {
     let args = CommandLine.arguments
     let single = args.count == 4 && args[3] == "--single"
-    guard args.count == 3 || single, let port = UInt16(args[1]), port >= 1024, let line = readLine() else {
+    let tls = args.count == 5 && args[3] == "--single-tls"
+    guard args.count == 3 || single || tls, let port = UInt16(args[1]), port >= 1024, let line = readLine() else {
       throw CocoaError(.fileReadCorruptFile)
     }
     let input = try JSONDecoder().decode(Input.self, from: Data(line.utf8))
@@ -23,8 +25,18 @@ enum NativeMapHTTPExchangeProbe {
           let budget = TripPaintingMapRequestBudget(scope: scope, directory: directory, opening: .newOperation)
     else { throw CocoaError(.fileReadCorruptFile) }
 
-    let driver = Driver(budget: budget, input: input, port: port, single: single)
-    if single {
+    let destination: TripPaintingMapHTTPExchange.Destination
+    if tls {
+      let bytes = try Data(contentsOf: URL(fileURLWithPath: args[4]))
+      guard let certificate = SecCertificateCreateWithData(nil, bytes as CFData) else {
+        throw CocoaError(.fileReadCorruptFile)
+      }
+      destination = .loopbackTLSFixture(port, certificate)
+    } else {
+      destination = .loopbackFixture(port)
+    }
+    let driver = Driver(budget: budget, input: input, destination: destination, single: single || tls)
+    if single || tls {
       driver.process("single")
       guard driver.completed.wait(timeout: .now() + 10) == .success else { throw URLError(.timedOut) }
       return
@@ -36,17 +48,18 @@ enum NativeMapHTTPExchangeProbe {
   private final class Driver {
     private let budget: TripPaintingMapRequestBudget
     private let input: Input
-    private let port: UInt16
+    private let destination: TripPaintingMapHTTPExchange.Destination
     private let single: Bool
     private let queue = DispatchQueue(label: "TripPaintingNativeMapHTTPExchangeFixture")
     private var exchanges = [Int: TripPaintingMapHTTPExchange]()
     private var firstPermit: TripPaintingMapRequestBudget.Permit?
     let completed = DispatchSemaphore(value: 0)
 
-    init(budget: TripPaintingMapRequestBudget, input: Input, port: UInt16, single: Bool) {
+    init(budget: TripPaintingMapRequestBudget, input: Input,
+         destination: TripPaintingMapHTTPExchange.Destination, single: Bool) {
       self.budget = budget
       self.input = input
-      self.port = port
+      self.destination = destination
       self.single = single
     }
 
@@ -61,7 +74,7 @@ enum NativeMapHTTPExchangeProbe {
         case "replay":
           guard let firstPermit else { return emit("unexpected", [:]) }
           let replay = TripPaintingMapHTTPExchange(budget: budget, permit: firstPermit,
-                                                   destination: .loopbackFixture(port),
+                                                   destination: destination,
                                                    queue: queue, timeout: 8) { [weak self] report in
             if case .failure(let error) = report.result {
               self?.emit("replay", ["error": String(describing: error), "sends": report.requestSends,
@@ -104,7 +117,7 @@ enum NativeMapHTTPExchangeProbe {
       case .reserved(let permit):
         if number == 1 { firstPermit = permit }
         let exchange = TripPaintingMapHTTPExchange(budget: budget, permit: permit,
-                                                   destination: .loopbackFixture(port),
+                                                   destination: destination,
                                                    queue: queue, timeout: 8) { [weak self] report in
           guard let self, self.exchanges.removeValue(forKey: number) != nil else { return }
           if self.single { return self.reportSingle(report) }

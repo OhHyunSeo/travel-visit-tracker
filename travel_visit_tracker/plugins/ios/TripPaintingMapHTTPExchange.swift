@@ -8,6 +8,7 @@ final class TripPaintingMapHTTPExchange: @unchecked Sendable {
     case provider
     #if TP_MAP_TRANSPORT_FIXTURE
     case loopbackFixture(UInt16)
+    case loopbackTLSFixture(UInt16, SecCertificate)
     #endif
   }
 
@@ -20,6 +21,7 @@ final class TripPaintingMapHTTPExchange: @unchecked Sendable {
   private enum Failure: Error { case invalidRequest, missingReservation, cancelled, timeout, unsupportedProtocol }
   private enum State { case idle, running, stopping, finished }
   private typealias ExchangeResult = Result<(response: HTTPURLResponse, body: Data), Error>
+  private static let providerHost = "tiles.openfreemap.org"
 
   private let budget: TripPaintingMapRequestBudget
   private let permit: TripPaintingMapRequestBudget.Permit
@@ -84,14 +86,14 @@ final class TripPaintingMapHTTPExchange: @unchecked Sendable {
 
   private func requestBytes() -> Data? {
     guard let parts = URLComponents(url: permit.url, resolvingAgainstBaseURL: false),
-          parts.scheme == "https", parts.host == "tiles.openfreemap.org", parts.port == nil,
+          parts.scheme == "https", parts.host == Self.providerHost, parts.port == nil,
           parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
           parts.percentEncodedPath.hasPrefix("/"), parts.percentEncodedPath.utf8.count <= 512,
           parts.percentEncodedPath.utf8.allSatisfy({ (33...126).contains($0) })
     else { return nil }
     // Rebuild from the permit instead of forwarding SDK headers, account data, or connection state.
     return Data(("GET \(parts.percentEncodedPath) HTTP/1.1\r\n"
-      + "Host: tiles.openfreemap.org\r\n"
+      + "Host: \(Self.providerHost)\r\n"
       + "User-Agent: TripPaintingOfflineMaps (+https://github.com/OhHyunSeo/travel-visit-tracker)\r\n"
       + "Accept-Encoding: identity\r\nConnection: close\r\n\r\n").utf8)
   }
@@ -100,38 +102,57 @@ final class TripPaintingMapHTTPExchange: @unchecked Sendable {
     switch destination {
     case .provider:
       guard #available(macOS 15.5, iOS 18.5, *) else { return nil }
-      let tls = NWProtocolTLS.Options()
-      let options = tls.securityProtocolOptions
-      sec_protocol_options_set_tls_server_name(options, "tiles.openfreemap.org")
-      sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
-      sec_protocol_options_set_peer_authentication_required(options, true)
-      sec_protocol_options_set_tls_resumption_enabled(options, false)
-      sec_protocol_options_set_tls_tickets_enabled(options, false)
-      sec_protocol_options_set_tls_false_start_enabled(options, false)
-      sec_protocol_options_add_tls_application_protocol(options, "http/1.1")
-      return NWConnection(host: "tiles.openfreemap.org", port: .https,
+      let tls = Self.providerTLSOptions()
+      return NWConnection(host: NWEndpoint.Host(Self.providerHost), port: .https,
                           using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
     #if TP_MAP_TRANSPORT_FIXTURE
     case .loopbackFixture(let port):
       guard port >= 1024, let endpointPort = NWEndpoint.Port(rawValue: port) else { return nil }
       return NWConnection(host: "127.0.0.1", port: endpointPort, using: .tcp)
+    case .loopbackTLSFixture(let port, let certificate):
+      guard #available(macOS 15.5, iOS 18.5, *),
+            port >= 1024, let endpointPort = NWEndpoint.Port(rawValue: port)
+      else { return nil }
+      let tls = Self.providerTLSOptions()
+      sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, peer, complete in
+        let trust = sec_trust_copy_ref(peer).takeRetainedValue()
+        let policy = SecPolicyCreateSSL(true, Self.providerHost as CFString)
+        let configured = SecTrustSetPolicies(trust, policy) == errSecSuccess
+          && SecTrustSetAnchorCertificates(trust, [certificate] as CFArray) == errSecSuccess
+          && SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess
+          && SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess
+        complete(configured && SecTrustEvaluateWithError(trust, nil))
+      }, queue)
+      return NWConnection(host: "127.0.0.1", port: endpointPort,
+                          using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
     #endif
     }
   }
 
+  @available(macOS 15.5, iOS 18.5, *)
+  private static func providerTLSOptions() -> NWProtocolTLS.Options {
+    let tls = NWProtocolTLS.Options()
+    let options = tls.securityProtocolOptions
+    sec_protocol_options_set_tls_server_name(options, providerHost)
+    sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
+    sec_protocol_options_set_peer_authentication_required(options, true)
+    sec_protocol_options_set_tls_resumption_enabled(options, false)
+    sec_protocol_options_set_tls_tickets_enabled(options, false)
+    sec_protocol_options_set_tls_false_start_enabled(options, false)
+    sec_protocol_options_add_tls_application_protocol(options, "http/1.1")
+    return tls
+  }
+
   private func negotiatedHTTP11(_ connection: NWConnection) -> Bool {
-    switch destination {
-    case .provider:
-      guard #available(macOS 15.5, iOS 18.5, *),
-            let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
-            let selected = sec_protocol_metadata_copy_negotiated_protocol(metadata.securityProtocolMetadata)
-      else { return false }
-      defer { free(UnsafeMutableRawPointer(mutating: selected)) }
-      return String(cString: selected) == "http/1.1"
     #if TP_MAP_TRANSPORT_FIXTURE
-    case .loopbackFixture: return true
+    if case .loopbackFixture = destination { return true }
     #endif
-    }
+    guard #available(macOS 15.5, iOS 18.5, *),
+          let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
+          let selected = sec_protocol_metadata_copy_negotiated_protocol(metadata.securityProtocolMetadata)
+    else { return false }
+    defer { free(UnsafeMutableRawPointer(mutating: selected)) }
+    return String(cString: selected) == "http/1.1"
   }
 
   private func onConnectionState(_ status: NWConnection.State, request: Data) {
