@@ -1,15 +1,36 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from coarse_return_trial import (OBSERVATION, capture_coarse_return, coarse_return_plan,
-                                 follow_up_candidate)
+from coarse_return_trial import (OBSERVATION, SOUTH_PREPARATION, capture_coarse_return, coarse_return_plan,
+                                 follow_up_candidate, south_preparation_plan, verify_south_preparation)
 from row_pan_trial import midpoint_correction_plan
 from row_return_trial import check_observed_gesture
 
 
 class CoarseReturnObservationTests(unittest.TestCase):
+    def test_south_observation_reads_passive_before_reassertion(self):
+        self.assertNotEqual(south_preparation_plan(), coarse_return_plan())
+        metric = {'dimensions': [720, 1280], 'topTileSamples': 100, 'bottomTileSamples': 500}
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            trace = root/'south-preparation-observation'
+            trace.mkdir()
+            (trace/'gesture.json').write_text(json.dumps(SOUTH_PREPARATION['gesture']))
+            start = {'center': [128.5, 38.39]}
+            passive = {'center': [128.5, 38.29]}
+            with patch('coarse_return_trial.verify_settling', return_value=metric) as settle, \
+                    patch('coarse_return_trial.snapshot', side_effect=[start, passive, passive]):
+                result = verify_south_preparation(root, start, 700)
+            self.assertEqual([call.args[-1] for call in settle.call_args_list], ['saved', 'saved', 'zoom9'])
+            self.assertLess(result['passiveScreenDelta'][1], -180)
+            self.assertEqual(result['reassertScreenDelta'], [0, 0])
+            (root/'coarse-return-observation').mkdir()
+            with self.assertRaisesRegex(ValueError, 'separate from return input'):
+                verify_south_preparation(root, start, 700)
+
     def test_old_gate_still_rejects_the_new_observation(self):
         self.assertNotEqual(coarse_return_plan(), midpoint_correction_plan())
         with self.assertRaisesRegex(ValueError, r'input \+189px'):

@@ -27,6 +27,41 @@ def coarse_return_plan():
             'coarseObservation': OBSERVATION}
 
 
+SOUTH_PREPARATION = {'gesture': [360, 652, 360, 460, 500],
+                     'waitAfterInputSeconds': .75,
+                     'maximumControlDriftPixels': OBSERVATION['maximumObserverDriftPixels']}
+
+
+def south_preparation_plan():
+    return {**midpoint_correction_plan(), 'id': 'coastal-south-passive-first-v1',
+            'southPreparationObservation': SOUTH_PREPARATION}
+
+
+def require_south_control(start, before):
+    drift = displacement(start, before)
+    if max(map(abs, drift)) > SOUTH_PREPARATION['maximumControlDriftPixels']:
+        raise ValueError('South preparation moved before the fixed input')
+    return drift
+
+
+def verify_south_preparation(directory, start, pid):
+    root = directory / 'south-preparation-observation'
+    if (directory/'coarse-return-observation').exists() or (directory/'pan-return').exists():
+        raise ValueError('South preparation must be separate from return input')
+    if json.loads(read_bounded(root/'gesture.json', LOG_LIMIT)) != SOUTH_PREPARATION['gesture']:
+        raise ValueError('South preparation gesture differs from the fixed input')
+    before = root/'before-passive'
+    after = root/'after-passive'
+    for phase in (before, after):
+        require_tile_samples(verify_settling(phase, start, pid, 'saved'))
+    reasserted = directory/'pan-south'
+    require_tile_samples(verify_settling(reasserted, start, pid, 'zoom9'))
+    baseline, passive, zoom = snapshot(before, 'saved'), snapshot(after, 'saved'), snapshot(reasserted, 'zoom9')
+    return {'observationsOnly': True, 'controlDriftPixels': require_south_control(start, baseline),
+            'passiveScreenDelta': displacement(baseline, passive), 'reassertScreenDelta': displacement(passive, zoom),
+            'entryDifferenceYPixels': abs(camera_error(zoom['center'], start['center'])[1] - OBSERVATION['historicalErrorYPixels'])}
+
+
 def require_entry(before, south, start):
     error = camera_error(before['center'], start['center'])
     if (abs(error[0]) > RETURN_POLICY['cameraTolerancePixels'] or

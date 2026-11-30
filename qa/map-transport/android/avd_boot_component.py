@@ -251,7 +251,8 @@ if __name__ == '__main__':
     parser.add_argument('--rn-midpoint-return', action='store_true', help='Require the predeclared midpoint start and observed return range')
     parser.add_argument('--rn-small-pan', action='store_true', help='Measure fixed small inputs with passive and zoom-reasserted snapshots')
     parser.add_argument('--rn-horizontal-small-pan', action='store_true', help='Measure repeated horizontal 12px and 16px inputs')
-    parser.add_argument('--rn-observe-coarse-return', action='store_true', help='Measure one fixed 189px return input')
+    parser.add_argument('--rn-observe-coarse-return', nargs='?', const='coarse', default=False,
+                        choices=('coarse', 'south-preparation'), help='Measure one fixed 189px return input')
     args = parser.parse_args()
     if args.fixture_apk and not args.probe_adb:
         parser.error('--fixture-apk requires --probe-adb')

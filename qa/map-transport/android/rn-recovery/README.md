@@ -277,6 +277,14 @@ within the existing 2px/80% thresholds or a trial reaching the existing fine
 stage. This observation never sends the fine gesture or changes the original
 190–192px gate. The usual final storage and request checks run independently.
 
+`--rn-observe-coarse-return south-preparation` selects a separate plan that
+stops after measuring the existing 192px south swipe. It first checks a
+passive no-input snapshot, sends the fixed 500ms swipe, and settles a `saved`
+snapshot before the first `zoom9` reassertion. It reports movement due to the
+gesture separately from the difference after zoom reassertion. Replay with
+`--row-pan --observe-coarse-return south-preparation`. This mode leaves the
+189px observation and the return gates unchanged.
+
 `--rn-small-pan --rn-horizontal-small-pan` selects a separate observation plan
 on the same 720×1280 zoom-9 fixture. Replay with `--small-pan --horizontal-small-pan`.
 After the 168px preparation swipe, run a no-input control, the left/right 12px
