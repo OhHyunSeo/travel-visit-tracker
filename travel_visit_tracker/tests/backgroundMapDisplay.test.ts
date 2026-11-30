@@ -136,7 +136,7 @@ describe('displaying a saved map', () => {
     await expect(loadSavedBackgroundMap(layer.dependencies)).resolves.toBeNull();
   });
 
-  it('preserves the four verified operation aliases and applies only the existing render coverage', async () => {
+  it('keeps the operation aliases and limits vector rendering to the stored zoom range', async () => {
     const { saved, alias, dependencies } = setupAlias();
     const originalBytes = JSON.stringify(savedStyle);
     await expect(loadSavedBackgroundMap(dependencies)).resolves.toEqual({
@@ -148,7 +148,11 @@ describe('displaying a saved map', () => {
       style: {
         ...alias,
         sources: {
-          openmaptiles: { ...alias.sources.openmaptiles, bounds: plan.bounds },
+          openmaptiles: {
+            ...alias.sources.openmaptiles,
+            bounds: plan.bounds,
+            minzoom: plan.minZoom,
+          },
           ne2_shaded: { ...alias.sources.ne2_shaded, bounds: plan.bounds },
         },
       },
@@ -170,6 +174,7 @@ describe('displaying a saved map', () => {
     expect(withoutResolver?.style.sources.openmaptiles).toMatchObject({
       tiles: savedStyle.sources.openmaptiles.tiles,
       bounds: plan.bounds,
+      minzoom: savedStyle.sources.openmaptiles.minzoom,
     });
     expect(withoutResolver?.style.sources.ne2_shaded).toMatchObject({
       tiles: savedStyle.sources.ne2_shaded.tiles,

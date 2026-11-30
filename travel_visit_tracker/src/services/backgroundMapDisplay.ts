@@ -39,6 +39,7 @@ export async function loadSavedBackgroundMap({
   if (!original) return null;
 
   let style = original;
+  let usesOperationAliases = false;
   if (resolveCompletedStyle) {
     let raw: unknown;
     try {
@@ -58,6 +59,7 @@ export async function loadSavedBackgroundMap({
       const alias = readDisplayStyle(resolved.styleJSON);
       if (!alias || !matchesOperationAddresses(alias, original, saved.metadata)) return null;
       style = alias;
+      usesOperationAliases = true;
     } else if (resolved.kind !== 'legacy' || Object.keys(resolved).length !== 1) {
       return null;
     }
@@ -69,12 +71,19 @@ export async function loadSavedBackgroundMap({
   // Keep the verified resource URLs and restrict the renderer's tile coverage to the pack.
   const tileBounds: [number, number, number, number] = [...bounds];
   const sources = Object.fromEntries(
-    Object.entries(style.sources).map(([id, source]) => [
-      id,
-      source?.type === 'vector' || source?.type === 'raster'
-        ? { ...source, bounds: tileBounds }
-        : source,
-    ]),
+    Object.entries(style.sources).map(([id, source]) => {
+      if (source?.type === 'vector' && usesOperationAliases) {
+        // The operation stores vector tiles from the pack's minimum zoom upward.
+        return [
+          id,
+          { ...source, bounds: tileBounds, minzoom: Math.max(source.minzoom ?? 0, minZoom) },
+        ];
+      }
+      if (source?.type === 'vector' || source?.type === 'raster') {
+        return [id, { ...source, bounds: tileBounds }];
+      }
+      return [id, source];
+    }),
   );
   return {
     packId: status.packId,
