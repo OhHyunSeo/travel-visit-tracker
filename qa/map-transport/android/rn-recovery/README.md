@@ -84,6 +84,16 @@ and requires the same view identity and source bounds, unchanged SQLite content
 and request journal, and zero new transport calls. Replay with `--multi-zoom`
 together with `--product-tab --source-bounds --reopened-pid PID`.
 
+To diagnose row-pack preparation with the existing APK, supply the pinned
+traced three-connection relay from the current `FixtureLoopbackRelay.java`
+build with `--rn-row-tiles`. The runner saves the app's PID-filtered transport
+log, relay connection stages, and allowlisted HTTPS paths separately from the
+normal acceptance logs. It also saves an Android-to-Mac clock sample. Use
+`python3 -B qa/map-transport/android/pack_preparation_trace.py CAPTURE` to read
+the combined timeline and its clock-sampling uncertainty. Generic app calls
+keep their original labels. Paths appear where emitted by the app or observed
+by the TLS server, so overlapping calls do not acquire inferred paths by order.
+
 `--rn-adjacent-tiles --rn-reopen --rn-product-tab --rn-source-bounds` selects
 the pinned boundary dataset's Yangyang fixture region. Its bounds cross tiles
 `9/438/197` and `9/439/197` at the fixed zoom nine. The left tile is orange and

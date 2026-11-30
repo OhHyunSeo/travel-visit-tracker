@@ -18,6 +18,7 @@ import javax.net.ssl.SSLContext;
 /** Host-only HTTPS server for the isolated Android smoke APK. */
 public final class FixtureStyleServer {
   private static final String FIXTURE_AGENT = "TripPainting-Android-Map-QA/1";
+  private static final boolean TRACE = Boolean.getBoolean("trip.fixture.trace");
   private static final byte[] STYLE = ("{\"version\":8,\"sources\":{},\"layers\":[{\"id\":\"fixture-background\","
       + "\"type\":\"background\",\"paint\":{\"background-color\":\"#177878\"}}]}")
       .getBytes(StandardCharsets.UTF_8);
@@ -72,10 +73,12 @@ public final class FixtureStyleServer {
             || (adjacent && "/resource/tile/9_439_197".equals(path));
         boolean tileRequest = raster && (tilePath.equals(path) || second);
         if (!"/resource/style/sdk".equals(path) && !tileRequest) {
+          trace("rejected-path", "unknown");
           System.out.println("REJECTED_STYLE reason=path");
           exchange.sendResponseHeaders(404, -1);
           return;
         }
+        trace("request", path);
         if (!"GET".equals(exchange.getRequestMethod())) {
           System.out.println("REJECTED_STYLE reason=method");
           exchange.getResponseHeaders().set("Allow", "GET");
@@ -98,11 +101,18 @@ public final class FixtureStyleServer {
         exchange.getResponseBody().write(body);
         String resource = tileRequest ? "TILE path=" + path : "STYLE";
         System.out.println("SERVED_" + resource + " bytes=" + body.length);
+        trace("response", path);
       } finally {
         exchange.close();
       }
     });
     return server;
+  }
+
+  private static void trace(String event, String path) {
+    if (TRACE) {
+      System.err.println("SERVER_TRACE epochMs=" + System.currentTimeMillis() + " event=" + event + " path=" + path);
+    }
   }
 
   private static byte[] rasterStyle(int port, int minZoom, int maxZoom) {

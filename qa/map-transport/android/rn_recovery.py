@@ -16,7 +16,8 @@ import zlib
 
 sys.path.append(str(Path(__file__).with_name('sdk-smoke')))
 
-from avd_guest_component import FIXTURE_RELAY_PATH, RN_APK_LIMIT, RN_FIXTURE_PACKAGE, RN_TAB_APK_LIMIT, guest_command, pack_server, stage_relay
+from avd_guest_component import (FIXTURE_RELAY_PATH, RN_APK_LIMIT, RN_FIXTURE_PACKAGE, RN_TAB_APK_LIMIT,
+                                 TRACED_MULTI_RELAY_SHA256S, guest_command, pack_server, stage_relay)
 from capture_device import JOURNAL, check_installed_apk, running_pid, write_capture
 from verify_device_capture import JOURNAL_HEADER, JOURNAL_RECORD, LOG_LIMIT, RESERVATION, check_journal, check_transport_logs, read_apk, read_bounded
 from verify_pack_reopen import DATABASE, pack_database
@@ -180,7 +181,7 @@ def verify_captured_bounds(directory, pid, *, multi_zoom=False, adjacent_tiles=F
     return verify_source_bounds(directory, pid, json.loads(metadata), style, multi_zoom=multi_zoom)
 
 
-def capture_app_report(command, destination, *, reopening=False, product_map=False, product_tab=False, zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False):
+def capture_app_report(command, destination, *, reopening=False, product_map=False, product_tab=False, zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, trace_preparation=False):
     args = ['--ez', 'fixture-reopen', 'true'] if reopening else []
     if product_map:
         args += ['--ez', 'fixture-product-map', 'true']
@@ -206,7 +207,31 @@ def capture_app_report(command, destination, *, reopening=False, product_map=Fal
             break
         time.sleep(.25)
     write_capture(destination / 'app.log', app)
+    if trace_preparation:
+        capture_trace(command, destination, 'app-transport-trace.log', LOG_LIMIT * 4,
+                      'logcat', '-d', '--pid', str(pid), '-v', 'epoch', '-s', TAG + ':V',
+                      'TripProductMapQa:V', 'Mbgl:V', 'Mbgl-HttpRequest:V', 'Mbgl-OfflineManager:V', '*:S')
     return pid
+
+
+def capture_trace(command, destination, filename, limit, *args):
+    try:
+        trace = command(limit, 'shell', *args)
+    except (EOFError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        write_capture(destination / f'{filename}.error', str(error).encode()[:LOG_LIMIT])
+    else:
+        write_capture(destination / filename, trace)
+
+
+def capture_trace_clock(command, destination):
+    host_before = time.time_ns()
+    try:
+        guest_time = command(128, 'shell', 'date', '+%s.%N').decode('ascii').strip()
+    except (EOFError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        write_capture(destination / 'trace-clock.error', str(error).encode()[:LOG_LIMIT])
+        return
+    sample = {'hostBeforeUnixNs': host_before, 'hostAfterUnixNs': time.time_ns(), 'guestUnixSeconds': guest_time}
+    write_capture(destination / 'trace-clock.json', json.dumps(sample, sort_keys=True).encode())
 
 
 def require_server_closed(port):
@@ -242,13 +267,20 @@ def capture_recovery(key_path, apk, relay, java, identity, destination, expected
         return guest_command(key_path, limit, mode, *args, timeout=timeout)
 
     destination.mkdir(mode=0o700)
-    stage_relay(key_path, relay, raster_tile=True, multi_zoom=multi_zoom or adjacent_tiles or row_tiles)
+    relay_hash = stage_relay(key_path, relay, raster_tile=True, multi_zoom=multi_zoom or adjacent_tiles or row_tiles)
+    trace_preparation = row_tiles and relay_hash in TRACED_MULTI_RELAY_SHA256S
     server_source = Path(__file__).with_name('sdk-smoke') / 'FixtureStyleServer.java'
     relay_log = '/data/local/tmp/trip-rn-relay.log'
     relay_mode = '--multi-zoom' if multi_zoom or adjacent_tiles or row_tiles else '--raster-tile'
-    relay_command = (f'CLASSPATH={FIXTURE_RELAY_PATH} app_process /system/bin FixtureLoopbackRelay {port} '
-                     f'{relay_mode} > {relay_log} 2>&1; cat {relay_log}')
-    with pack_server(java, identity, server_source, port, destination / 'server.log', expire_pack=False, rn_recovery=True, rn_zoom=zoom, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles):
+    relay_trace = '/data/local/tmp/trip-rn-relay-trace.log'
+    trace_env = 'TRIP_ANDROID_FIXTURE_TRACE=1 ' if trace_preparation else ''
+    trace_output = f'2> {relay_trace}' if trace_preparation else '2>&1'
+    relay_command = (f'{trace_env}CLASSPATH={FIXTURE_RELAY_PATH} app_process /system/bin FixtureLoopbackRelay {port} '
+                     f'{relay_mode} > {relay_log} {trace_output}; cat {relay_log}')
+    if trace_preparation:
+        capture_trace_clock(command, destination)
+    with pack_server(java, identity, server_source, port, destination / 'server.log', expire_pack=False, rn_recovery=True, rn_zoom=zoom, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles,
+                     trace_path=destination / 'server-request-trace.log' if trace_preparation else None):
         with ThreadPoolExecutor(max_workers=1) as executor:
             relay_task = executor.submit(command, LOG_LIMIT, 'shell', 'sh', '-c', relay_command, timeout=40)
             try:
@@ -261,14 +293,19 @@ def capture_recovery(key_path, apk, relay, java, identity, destination, expected
                     time.sleep(.25)
                 else:
                     raise ValueError('React Native fixture relay did not become ready')
-                pid = capture_app_report(command, destination, zoom=zoom, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles)
+                pid = capture_app_report(command, destination, zoom=zoom, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles,
+                                         row_tiles=row_tiles, trace_preparation=trace_preparation)
             except (OSError, ValueError):
                 crash = command(LOG_LIMIT * 2, 'logcat', '-d', '-t', '180', '-v', 'threadtime',
                                 '-s', TAG + ':V', 'AndroidRuntime:E', 'ReactNativeJS:E', '*:S')
                 write_capture(destination / 'diagnostics.log', crash)
                 raise
             finally:
-                write_capture(destination / 'relay.log', relay_task.result())
+                try:
+                    write_capture(destination / 'relay.log', relay_task.result())
+                finally:
+                    if trace_preparation:
+                        capture_trace(command, destination, 'relay-connection-trace.log', LOG_LIMIT, 'cat', relay_trace)
     capture_saved_files(command, destination, pid, expected_hash, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles)
     result = verify_recovery(destination, port, pid, zoom=zoom, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles)
     if reopening:

@@ -1,7 +1,7 @@
 """Bounded direct ADB queries for the cold boot component's own emulator."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import errno
 from hashlib import sha256
 from pathlib import Path
@@ -27,6 +27,10 @@ FIXTURE_RELAY_SHA256 = 'b01869854c2fdc4905c7b28af95af2da7f0c6ca39088e011d7ec4ece
 RASTER_RELAY_SHA256 = '9bf441df427e903309f459f917f802b8d31c612ccf33c789282fd3f941a02b94'
 MULTI_RELAY_SHA256 = 'aa12987057d53277ad6bb319d4d953cde199e34ef2a76b1414dcd20737fca74f'
 PARALLEL_MULTI_RELAY_SHA256 = '3943e0e76ed0c4d5503b43eb19769bb2654aacfca66d2b1edd6c51cbca87a5e4'
+TRACED_MULTI_RELAY_SHA256S = (
+    'b7356ea0209d5dba585dd60e8077cdfdf2eca2fa0c4cb38ee336d4ddb029c805',
+    '052a5642bd5a967ecd134bcff19a7232cab75d8c8c05241812c6202b26d648d0',
+)
 
 
 def receive_exact(connection, length):
@@ -222,16 +226,19 @@ def install_fixture(key_path, apk, *, expected_hash=FIXTURE_APK_SHA256, rn_recov
 
 
 @contextmanager
-def pack_server(java, identity, source, port, log_path, *, expire_pack, online_recovery=False, rn_recovery=False, rn_zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False):
-    with log_path.open('xb') as log:
-        arguments = [java, '-Djava.awt.headless=true', source, identity, str(port), '--raster-tile']
+def pack_server(java, identity, source, port, log_path, *, expire_pack, online_recovery=False, rn_recovery=False, rn_zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, trace_path=None):
+    with log_path.open('xb') as log, (trace_path.open('xb') if trace_path is not None else nullcontext(log)) as errors:
+        arguments = [java, '-Djava.awt.headless=true']
+        if trace_path is not None:
+            arguments.append('-Dtrip.fixture.trace=true')
+        arguments.extend((source, identity, str(port), '--raster-tile'))
         if expire_pack:
             arguments.append('--expire-pack')
         if online_recovery:
             arguments.append('--online-recovery')
         if rn_recovery:
             arguments.append('--rn-row-tiles' if row_tiles else '--rn-adjacent-tiles' if adjacent_tiles else '--rn-multi-zoom' if multi_zoom else '--rn-recovery-zoom9' if rn_zoom == 9 else '--rn-recovery')
-        process = subprocess.Popen(arguments, stdout=log, stderr=log)
+        process = subprocess.Popen(arguments, stdout=log, stderr=errors)
         try:
             deadline = time.monotonic() + 15
             ready = f'STYLE_SERVER_READY port={port}\n'.encode('ascii')
@@ -424,7 +431,7 @@ def stage_relay(key_path, relay, raster_tile, *, multi_zoom=False):
         raise ValueError('Unexpected fixture relay')
     with relay.open('rb') as stream:
         relay_data = stream.read(16_385)
-    allowed_hashes = ((MULTI_RELAY_SHA256, PARALLEL_MULTI_RELAY_SHA256) if multi_zoom else
+    allowed_hashes = ((MULTI_RELAY_SHA256, PARALLEL_MULTI_RELAY_SHA256, *TRACED_MULTI_RELAY_SHA256S) if multi_zoom else
                       (RASTER_RELAY_SHA256,) if raster_tile else (FIXTURE_RELAY_SHA256,))
     relay_hash = sha256(relay_data).hexdigest()
     if relay_hash not in allowed_hashes:
@@ -434,6 +441,7 @@ def stage_relay(key_path, relay, raster_tile, *, multi_zoom=False):
     reply = guest_command(key_path, 512, 'exec-out', 'sh', '-c', stage, input_data=relay_data)
     if reply.strip() != f'{relay_hash}  {FIXTURE_RELAY_PATH}'.encode('ascii'):
         raise ValueError('Guest relay hash does not match the staged file')
+    return relay_hash
 
 
 def render_fixture(key_path, apk, relay, server_log, destination, *, raster_tile=False,

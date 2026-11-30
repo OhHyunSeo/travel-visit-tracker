@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 /** Relays up to three synthetic TLS connections without terminating TLS in the guest. */
 public final class FixtureLoopbackRelay {
   static final int DIRECTION_LIMIT = 65_536;
+  private static final boolean TRACE = "1".equals(System.getenv("TRIP_ANDROID_FIXTURE_TRACE"));
 
   public static void main(String[] args) throws IOException, InterruptedException {
     if ((args.length != 1 && !(args.length == 2 && ("--raster-tile".equals(args[1]) || "--multi-zoom".equals(args[1]))))
@@ -52,7 +53,7 @@ public final class FixtureLoopbackRelay {
     listener.setSoTimeout(remainingMillis(deadline));
     try (Socket client = listener.accept()) {
       if (last) listener.close();
-      return forward(client, target, deadline);
+      return forward(client, target, deadline, 0);
     }
   }
 
@@ -67,9 +68,16 @@ public final class FixtureLoopbackRelay {
         listener.setSoTimeout(remainingMillis(deadline));
         Socket client = listener.accept();
         clients.add(client);
+        int connection = clients.size();
+        trace(connection, "accepted");
         transfers.submit(() -> {
           try (Socket owned = client) {
-            return forward(owned, target, deadline);
+            int forwarded = forward(owned, target, deadline, connection);
+            trace(connection, "completed bytes=" + forwarded);
+            return forwarded;
+          } catch (IOException | InterruptedException error) {
+            trace(connection, "failed type=" + error.getClass().getSimpleName());
+            throw error;
           }
         });
       }
@@ -84,14 +92,15 @@ public final class FixtureLoopbackRelay {
     }
   }
 
-  private static int forward(Socket client, InetSocketAddress target, long deadline)
+  private static int forward(Socket client, InetSocketAddress target, long deadline, int connection)
       throws IOException, InterruptedException {
     ExecutorService workers = Executors.newFixedThreadPool(2);
     try (Socket upstream = new Socket()) {
       upstream.connect(target, Math.min(2_000, remainingMillis(deadline)));
+      trace(connection, "upstream-connected");
       ExecutorCompletionService<Integer> transfers = new ExecutorCompletionService<>(workers);
-      transfers.submit(() -> copy(client, upstream));
-      transfers.submit(() -> copy(upstream, client));
+      transfers.submit(() -> copy(client, upstream, connection, "client"));
+      transfers.submit(() -> copy(upstream, client, connection, "upstream"));
       return await(transfers, deadline) + await(transfers, deadline);
     } finally {
       try {
@@ -104,20 +113,37 @@ public final class FixtureLoopbackRelay {
     }
   }
 
-  private static int copy(Socket from, Socket to) throws IOException {
+  private static int copy(Socket from, Socket to, int connection, String direction) throws IOException {
     InputStream input = from.getInputStream();
     OutputStream output = to.getOutputStream();
     byte[] buffer = new byte[4096];
     int forwarded = 0;
-    while (true) {
-      int read = input.read(buffer, 0, Math.min(buffer.length, DIRECTION_LIMIT - forwarded + 1));
-      if (read == -1) {
-        to.shutdownOutput();
-        return forwarded;
+    String operation = "read";
+    try {
+      while (true) {
+        operation = "read";
+        int read = input.read(buffer, 0, Math.min(buffer.length, DIRECTION_LIMIT - forwarded + 1));
+        if (read == -1) {
+          operation = "shutdown-output";
+          to.shutdownOutput();
+          return forwarded;
+        }
+        operation = "write";
+        if (read > DIRECTION_LIMIT - forwarded) throw new IOException("Fixture relay byte limit exceeded");
+        output.write(buffer, 0, read);
+        if (forwarded == 0) trace(connection, direction + "-first-bytes");
+        forwarded += read;
       }
-      if (read > DIRECTION_LIMIT - forwarded) throw new IOException("Fixture relay byte limit exceeded");
-      output.write(buffer, 0, read);
-      forwarded += read;
+    } catch (IOException error) {
+      trace(connection, direction + "-" + operation + "-failed bytes=" + forwarded
+          + " type=" + error.getClass().getSimpleName() + " message=" + error.getMessage());
+      throw error;
+    }
+  }
+
+  private static void trace(int connection, String event) {
+    if (TRACE && connection != 0) {
+      System.err.println("RELAY_TRACE epochMs=" + System.currentTimeMillis() + " connection=" + connection + " event=" + event);
     }
   }
 
