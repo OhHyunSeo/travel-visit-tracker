@@ -1,5 +1,6 @@
 import { NativeModules, Platform, TurboModuleRegistry, type TurboModule } from 'react-native';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
+import { backgroundMapUuid } from '../domain/backgroundMapPack';
 import { getBackgroundMapOperationRepository } from '../storage/database';
 import {
   prepareInactiveBackgroundMapPack,
@@ -18,6 +19,7 @@ type PackPreparationModule = {
 
 type PackStartModule = {
   startPreparedPack(packId: string, styleJSON: string, metadataJSON: string): Promise<unknown>;
+  stopPreparedPack?(packId: string): Promise<unknown>;
 };
 
 function nativePackStart(): PackStartModule | undefined {
@@ -46,6 +48,24 @@ export async function startInstalledBackgroundMapPack() {
     (style) => digestStringAsync(CryptoDigestAlgorithm.SHA256, style),
     (id, style, metadata) => module.startPreparedPack(id, style, metadata),
   );
+}
+
+export function canStopInstalledBackgroundMapPack() {
+  return typeof nativePackStart()?.stopPreparedPack === 'function';
+}
+
+export async function stopInstalledBackgroundMapPack(packId: string) {
+  const module = nativePackStart();
+  if (typeof module?.stopPreparedPack !== 'function' || !backgroundMapUuid.test(packId))
+    return { kind: 'unavailable' as const };
+
+  const response = await module.stopPreparedPack(packId);
+  if (response && typeof response === 'object' && 'kind' in response) {
+    if (response.kind === 'busy') return { kind: 'busy' as const };
+    if (response.kind === 'stopped' && 'packId' in response && response.packId === packId)
+      return { kind: 'stopped' as const, packId };
+  }
+  return { kind: 'unavailable' as const };
 }
 
 function nativePackPreparation(): PackPreparationModule | undefined {

@@ -85,4 +85,18 @@ RCT_REMAP_METHOD(startPreparedPack,
   }];
 }
 
+RCT_REMAP_METHOD(stopPreparedPack,
+                 stopPreparedPack:(NSString *)packId
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject) {
+  if (!packId) {
+    resolve(@{ @"kind": @"unavailable" });
+    return;
+  }
+  [TripPaintingMapProvisioning stopPreparedPack:packId
+                                     completion:^(NSDictionary<NSString *, NSString *> *result) {
+    resolve(result);
+  }];
+}
+
 @end

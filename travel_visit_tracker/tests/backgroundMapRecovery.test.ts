@@ -5,9 +5,11 @@ import { planBackgroundMap } from '../src/domain/backgroundMapPlan';
 import {
   canPrepareInstalledBackgroundMapPack,
   canStartInstalledBackgroundMapPack,
+  canStopInstalledBackgroundMapPack,
   prepareInstalledBackgroundMapPack,
   recoverInstalledBackgroundMapOperation,
   startInstalledBackgroundMapPack,
+  stopInstalledBackgroundMapPack,
 } from '../src/services/backgroundMapRecovery.native';
 
 const native = vi.hoisted(() => ({
@@ -18,6 +20,7 @@ const native = vi.hoisted(() => ({
           prepareInactivePack?: ReturnType<typeof vi.fn>;
           canStartPreparedPack?: ReturnType<typeof vi.fn>;
           startPreparedPack?: ReturnType<typeof vi.fn>;
+          stopPreparedPack?: ReturnType<typeof vi.fn>;
         }
       | undefined,
   },
@@ -27,6 +30,7 @@ const native = vi.hoisted(() => ({
   prepareInactivePack: vi.fn(),
   canStartPreparedPack: vi.fn(),
   startPreparedPack: vi.fn(),
+  stopPreparedPack: vi.fn(),
   digestStyle: vi.fn(),
   openRepository: vi.fn(),
   current: vi.fn(),
@@ -73,6 +77,7 @@ beforeEach(() => {
     prepareInactivePack: native.prepareInactivePack,
     canStartPreparedPack: native.canStartPreparedPack,
     startPreparedPack: native.startPreparedPack,
+    stopPreparedPack: native.stopPreparedPack,
   };
   native.canStartPreparedPack.mockReturnValue(false);
   native.openRepository.mockResolvedValue({
@@ -133,6 +138,45 @@ describe('explicit start of an installed background map pack', () => {
     await expect(service.startInstalledBackgroundMapPack()).resolves.toEqual({ kind: 'started', packId: id });
     expect(native.digestStyle).toHaveBeenCalledExactlyOnceWith('SHA-256', styleJson);
     expect(native.startPreparedPack).toHaveBeenCalledExactlyOnceWith(id, styleJson, JSON.stringify(metadata));
+  });
+});
+
+describe('explicit stop of an installed background map pack', () => {
+  it.each(['default iOS', 'Android', 'older iOS module'] as const)(
+    'does not send a stop for %s',
+    async (condition) => {
+      if (condition === 'Android') {
+        native.platform.OS = 'android';
+        native.canStartPreparedPack.mockReturnValue(true);
+      } else if (condition === 'older iOS module') {
+        native.canStartPreparedPack.mockReturnValue(true);
+        delete native.modules.TripPaintingOfflineMaps?.stopPreparedPack;
+      }
+
+      expect(canStopInstalledBackgroundMapPack()).toBe(false);
+      await expect(stopInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'unavailable' });
+      expect(native.stopPreparedPack).not.toHaveBeenCalled();
+      expect(native.openRepository).not.toHaveBeenCalled();
+      expect(native.get).not.toHaveBeenCalled();
+    },
+  );
+
+  it('passes only the exact selected pack ID and rejects a mismatched stop reply', async () => {
+    native.canStartPreparedPack.mockReturnValue(true);
+    native.stopPreparedPack
+      .mockResolvedValueOnce({ kind: 'stopped', packId: id })
+      .mockResolvedValueOnce({ kind: 'busy' })
+      .mockResolvedValueOnce({ kind: 'stopped', packId: metadata.operationId });
+
+    expect(canStopInstalledBackgroundMapPack()).toBe(true);
+    await expect(stopInstalledBackgroundMapPack('invalid')).resolves.toEqual({ kind: 'unavailable' });
+    expect(native.stopPreparedPack).not.toHaveBeenCalled();
+    await expect(stopInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'stopped', packId: id });
+    await expect(stopInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'busy' });
+    await expect(stopInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'unavailable' });
+    expect(native.stopPreparedPack.mock.calls).toEqual([[id], [id], [id]]);
+    expect(native.openRepository).not.toHaveBeenCalled();
+    expect(native.startPreparedPack).not.toHaveBeenCalled();
   });
 });
 

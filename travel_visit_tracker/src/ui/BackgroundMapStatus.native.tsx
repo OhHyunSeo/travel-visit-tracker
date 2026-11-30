@@ -4,9 +4,11 @@ import { Text, View } from 'react-native';
 import {
   canPrepareInstalledBackgroundMapPack,
   canStartInstalledBackgroundMapPack,
+  canStopInstalledBackgroundMapPack,
   prepareInstalledBackgroundMapPack,
   recoverInstalledBackgroundMapOperation,
   startInstalledBackgroundMapPack,
+  stopInstalledBackgroundMapPack,
 } from '../services/backgroundMapRecovery.native';
 import { Button } from './Button';
 import { styles } from './theme';
@@ -16,7 +18,22 @@ type MapStatus =
   | { kind: 'checking' }
   | { kind: 'error' };
 
-type PackAction = 'prepare' | 'start';
+type PackAction = { kind: 'prepare' | 'start' } | { kind: 'stop'; packId: string };
+
+const actionMessages = {
+  prepare: {
+    unavailable: '지금은 지도 팩을 준비할 수 없습니다. 잠시 뒤 다시 시도해 주세요.',
+    failed: '지도 팩을 준비하지 못했습니다. 저장 상태를 다시 확인해 주세요.',
+  },
+  start: {
+    unavailable: '지금은 지도 다운로드를 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.',
+    failed: '지도 다운로드를 시작하지 못했습니다. 저장 상태를 다시 확인해 주세요.',
+  },
+  stop: {
+    unavailable: '지금은 지도 다운로드를 중지할 수 없습니다. 저장 상태를 다시 확인해 주세요.',
+    failed: '지도 다운로드 중지 결과를 확인하지 못했습니다. 저장 상태를 다시 확인해 주세요.',
+  },
+};
 
 export function backgroundMapStatusMessage(status: MapStatus): string {
   switch (status.kind) {
@@ -62,11 +79,11 @@ export function checkBackgroundMapStatus(update: (status: MapStatus) => void) {
 
 export function BackgroundMapStatus() {
   const [status, setStatus] = useState<MapStatus>({ kind: 'checking' });
-  const [working, setWorking] = useState<PackAction | null>(null);
+  const [working, setWorking] = useState<PackAction['kind'] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const stopCheck = useRef<(() => void) | null>(null);
   const focused = useRef(false);
-  const pendingAction = useRef<PackAction | null>(null);
+  const pendingAction = useRef<PackAction['kind'] | null>(null);
   const refresh = useCallback(() => {
     stopCheck.current?.();
     stopCheck.current = checkBackgroundMapStatus(setStatus);
@@ -75,34 +92,31 @@ export function BackgroundMapStatus() {
   const runPackAction = useCallback(
     async (action: PackAction) => {
       if (pendingAction.current) return;
-      pendingAction.current = action;
-      setWorking(action);
+      const { kind } = action;
+      pendingAction.current = kind;
+      setWorking(kind);
       setNotice(null);
       stopCheck.current?.();
       try {
-        const result = await (action === 'prepare'
-          ? prepareInstalledBackgroundMapPack()
-          : startInstalledBackgroundMapPack());
+        const result = await (kind === 'stop'
+          ? stopInstalledBackgroundMapPack(action.packId)
+          : kind === 'prepare'
+            ? prepareInstalledBackgroundMapPack()
+            : startInstalledBackgroundMapPack());
         if (!focused.current) return;
         if (result.kind === 'prepared') {
           setNotice('지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
         } else if (result.kind === 'started') {
           setNotice('배경 지도 다운로드를 시작했습니다.');
+        } else if (result.kind === 'stopped') {
+          setNotice('다운로드를 중지했습니다. 지금까지 받은 지도 자료는 이 기기에 남아 있습니다.');
         } else if (result.kind === 'unavailable' || result.kind === 'busy') {
-          setNotice(
-            action === 'prepare'
-              ? '지금은 지도 팩을 준비할 수 없습니다. 잠시 뒤 다시 시도해 주세요.'
-              : '지금은 지도 다운로드를 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.',
-          );
+          setNotice(actionMessages[kind].unavailable);
         }
         refresh();
       } catch {
         if (focused.current) {
-          setNotice(
-            action === 'prepare'
-              ? '지도 팩을 준비하지 못했습니다. 저장 상태를 다시 확인해 주세요.'
-              : '지도 다운로드를 시작하지 못했습니다. 저장 상태를 다시 확인해 주세요.',
-          );
+          setNotice(actionMessages[kind].failed);
         }
       } finally {
         pendingAction.current = null;
@@ -146,16 +160,31 @@ export function BackgroundMapStatus() {
         <Button
           title={working === 'prepare' ? '지도 팩 준비 중' : '지도 팩 준비하기'}
           disabled={working !== null}
-          onPress={() => runPackAction('prepare')}
+          onPress={() => runPackAction({ kind: 'prepare' })}
         />
       )}
       {status.kind === 'incomplete' &&
         !status.downloading &&
         canStartInstalledBackgroundMapPack() && (
           <Button
-            title={working === 'start' ? '다운로드 시작 중' : '배경 지도 다운로드 시작'}
+            title={
+              working === 'start'
+                ? '다운로드 시작 중'
+                : status.completedResourceCount > 0
+                  ? '배경 지도 이어받기'
+                  : '배경 지도 다운로드 시작'
+            }
             disabled={working !== null}
-            onPress={() => runPackAction('start')}
+            onPress={() => runPackAction({ kind: 'start' })}
+          />
+        )}
+      {status.kind === 'incomplete' &&
+        status.downloading &&
+        canStopInstalledBackgroundMapPack() && (
+          <Button
+            title={working === 'stop' ? '다운로드 중지 중' : '배경 지도 다운로드 중지'}
+            disabled={working !== null}
+            onPress={() => runPackAction({ kind: 'stop', packId: status.packId })}
           />
         )}
       <Button
