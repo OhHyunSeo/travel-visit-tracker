@@ -3,6 +3,7 @@ import Foundation
 import MapLibre
 #if TP_MAP_TRANSPORT_FIXTURE
 import Darwin
+import Security
 #endif
 
 /// Reconciles a stored preparation with the SDK while the map remains strictly cache-only.
@@ -92,7 +93,7 @@ public final class TripPaintingMapProvisioning: NSObject {
 
   #if TP_MAP_TRANSPORT_FIXTURE
   private struct FixtureConfiguration: Sendable {
-    let port: UInt16
+    let destination: TripPaintingMapHTTPExchange.Destination
     let ledgerRoot: URL
   }
 
@@ -134,11 +135,14 @@ public final class TripPaintingMapProvisioning: NSObject {
   @MainActor private static var fixtureLease: FixtureLease?
 
   /// Installed only by the isolated native fixture, before its first explicit action.
-  @MainActor static func configureFixtureStart(port: UInt16, ledgerRoot: URL) -> Bool {
+  @MainActor static func configureFixtureStart(port: UInt16, ledgerRoot: URL,
+                                               tlsCertificate: SecCertificate? = nil) -> Bool {
     guard port >= 1024, ledgerRoot.isFileURL, !ledgerRoot.path.utf8.contains(0) else { return false }
     let root = ledgerRoot.resolvingSymlinksInPath().standardizedFileURL
     guard isDirectory(root) else { return false }
-    return fixtureConfiguration.setOnce(FixtureConfiguration(port: port, ledgerRoot: root))
+    let destination = tlsCertificate.map { TripPaintingMapHTTPExchange.Destination.loopbackTLSFixture(port, $0) }
+      ?? .loopbackFixture(port)
+    return fixtureConfiguration.setOnce(FixtureConfiguration(destination: destination, ledgerRoot: root))
   }
 
   @MainActor private static func startFixture(packId: String, styleJSON: String, metadataJSON: String,
@@ -167,7 +171,7 @@ public final class TripPaintingMapProvisioning: NSObject {
     let queue = DispatchQueue(label: "TripPaintingMapFixtureDownload")
     guard let requests = TripPaintingMapRequestQueue(scope: route.scope, directory: directory,
                                                      opening: creation == 0 ? .newOperation : .resumeOperation,
-                                                     destination: .loopbackFixture(configuration.port),
+                                                     destination: configuration.destination,
                                                      queue: queue, timeout: 30)
     else { return completion(["kind": "unavailable"]) }
     let adapter = TripPaintingMapQueuedResource(route: route, requests: requests, queue: queue, maximumBodyBytes: 4096)

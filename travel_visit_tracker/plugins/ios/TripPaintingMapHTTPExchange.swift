@@ -4,7 +4,7 @@ import Security
 
 /// A single reserved GET on a fresh connection. Call start and cancel on the supplied serial queue.
 final class TripPaintingMapHTTPExchange: @unchecked Sendable {
-  enum Destination {
+  enum Destination: Sendable {
     case provider
     #if TP_MAP_TRANSPORT_FIXTURE
     case loopbackFixture(UInt16)
