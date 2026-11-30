@@ -1,8 +1,10 @@
 import { NativeModules, Platform, TurboModuleRegistry, type TurboModule } from 'react-native';
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { getBackgroundMapOperationRepository } from '../storage/database';
 import {
   prepareInactiveBackgroundMapPack,
   recoverBackgroundMapOperation,
+  startBoundBackgroundMapPack,
 } from './backgroundMapOperation';
 
 interface NativeOfflineMaps extends TurboModule {
@@ -13,6 +15,38 @@ interface NativeOfflineMaps extends TurboModule {
 type PackPreparationModule = {
   prepareInactivePack(styleJSON: string, metadataJSON: string): Promise<unknown>;
 };
+
+type PackStartModule = {
+  startPreparedPack(packId: string, styleJSON: string, metadataJSON: string): Promise<unknown>;
+};
+
+function nativePackStart(): PackStartModule | undefined {
+  if (Platform.OS !== 'ios') return undefined;
+  const module = NativeModules.TripPaintingOfflineMaps;
+  if (
+    typeof module?.startPreparedPack === 'function' &&
+    typeof module.canStartPreparedPack === 'function' &&
+    module.canStartPreparedPack() === true
+  )
+    return module;
+  return undefined;
+}
+
+export function canStartInstalledBackgroundMapPack() {
+  return nativePackStart() !== undefined;
+}
+
+export async function startInstalledBackgroundMapPack() {
+  const module = nativePackStart();
+  if (!module) return { kind: 'unavailable' as const };
+  const repository = await getBackgroundMapOperationRepository();
+  return startBoundBackgroundMapPack(
+    repository,
+    listNativePacks,
+    (style) => digestStringAsync(CryptoDigestAlgorithm.SHA256, style),
+    (id, style, metadata) => module.startPreparedPack(id, style, metadata),
+  );
+}
 
 function nativePackPreparation(): PackPreparationModule | undefined {
   if (Platform.OS !== 'ios') return undefined;

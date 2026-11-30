@@ -60,6 +60,8 @@ type PreparedBackgroundMapDownload = Readonly<{
 type PreparedDownloadStore = Pick<BackgroundMapOperationRepository, 'preparedDownloadRecord'>;
 type SavedPreparationStore = PreparedDownloadStore & Pick<BackgroundMapOperationRepository, 'current'>;
 const preparingPacks = new WeakSet<SavedPreparationStore>();
+type BoundPackStore = Pick<BackgroundMapOperationRepository, 'current' | 'styleForPack'>;
+const startingPacks = new WeakSet<BoundPackStore>();
 
 function localBackgroundMapStyleAddress(metadata: BackgroundMapPackMetadata): string {
   const { operationId, localStyleSha256 } = metadata;
@@ -232,6 +234,55 @@ export type BackgroundMapInactivePackResult =
   | Exclude<BackgroundMapOperationStatus, { kind: 'awaiting-pack' }>
   | { kind: 'prepared'; packId: string }
   | { kind: 'busy' | 'unavailable' };
+
+export type BackgroundMapBoundStartResult =
+  | { kind: 'started' | 'missing-pack'; packId: string }
+  | { kind: 'busy' | 'conflict' | 'unavailable' };
+
+/** Recheck a durable pack binding before an explicit start. The native gate decides whether to resume. */
+export async function startBoundBackgroundMapPack(
+  store: BoundPackStore,
+  listPacks: () => Promise<readonly Pack[]>,
+  digestStyle: (style: string) => Promise<string>,
+  startNative: (packId: string, styleJSON: string, metadataJSON: string) => Promise<unknown>,
+): Promise<BackgroundMapBoundStartResult> {
+  if (startingPacks.has(store)) return { kind: 'busy' };
+  startingPacks.add(store);
+  try {
+    const current = await store.current();
+    const packId = current?.packId;
+    if (!current || !packId || !backgroundMapUuid.test(packId)) return { kind: 'unavailable' };
+    const saved = await store.styleForPack(packId);
+    if (!saved) return { kind: 'unavailable' };
+
+    const metadataJSON = JSON.stringify(current.metadata);
+    if (
+      JSON.stringify(saved.metadata) !== metadataJSON ||
+      (await digestStyle(saved.styleJson)) !== current.metadata.localStyleSha256
+    )
+      return { kind: 'conflict' };
+
+    const match = findBackgroundMapPack(await listPacks(), current.metadata, packId);
+    const latestStyle = await store.styleForPack(packId);
+    if (
+      latestStyle?.styleJson !== saved.styleJson ||
+      JSON.stringify(latestStyle.metadata) !== metadataJSON ||
+      !sameBackgroundMapOperation(current, await store.current())
+    )
+      return { kind: 'conflict' };
+    if (match.kind === 'conflict') return match;
+    if (match.kind === 'missing') return { kind: 'missing-pack', packId };
+
+    const raw = await startNative(packId, saved.styleJson, metadataJSON);
+    if (!raw || typeof raw !== 'object') return { kind: 'conflict' };
+    const result = raw as Record<string, unknown>;
+    const kind = result.kind;
+    if (kind === 'busy' || kind === 'conflict' || kind === 'unavailable') return { kind };
+    return kind === 'started' && result.packId === packId ? { kind, packId } : { kind: 'conflict' };
+  } finally {
+    startingPacks.delete(store);
+  }
+}
 
 /** Attach an already prepared operation to an inactive SDK pack. Never resume a download here. */
 export async function prepareInactiveBackgroundMapPack(

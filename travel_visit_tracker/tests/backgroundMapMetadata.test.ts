@@ -8,6 +8,7 @@ import {
   recoverBackgroundMapStyle,
   recoverPreparedBackgroundMapDownload,
   registerPreparedBackgroundMapStyle,
+  startBoundBackgroundMapPack,
 } from '../src/services/backgroundMapOperation';
 import {
   matchBackgroundMapSymbolRequest,
@@ -441,6 +442,158 @@ describe('checking whether a prepared background map can start', () => {
       await expect(pending).resolves.toEqual({ kind: 'prepared', packId });
       expect(native).toHaveBeenCalledTimes(1);
       expect(store.bindPack).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('explicitly starting a bound pack', () => {
+    async function boundFixture() {
+      const { prepared, pack } = await preparedFixture();
+      const operation = { metadata: prepared.metadata, packId };
+      const saved = { metadata: prepared.metadata, styleJson: prepared.styleJson };
+      const store = {
+        current: vi.fn().mockResolvedValue(operation),
+        styleForPack: vi.fn().mockResolvedValue(saved),
+      };
+      const listPacks = vi.fn().mockResolvedValue([pack]);
+      const digestStyle = vi.fn(async (value: string) => sha256(Buffer.from(value)));
+      const startNative = vi.fn().mockResolvedValue({ kind: 'started', packId });
+      return { store, pack, operation, saved, listPacks, digestStyle, startNative };
+    }
+
+    it('submits exactly the bound ID and digest-verified original style and metadata', async () => {
+      const { store, operation, saved, listPacks, digestStyle, startNative } = await boundFixture();
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'started', packId,
+      });
+      expect(digestStyle).toHaveBeenCalledExactlyOnceWith(saved.styleJson);
+      expect(startNative).toHaveBeenCalledExactlyOnceWith(packId, saved.styleJson, JSON.stringify(operation.metadata));
+      const [nativeCall] = startNative.mock.invocationCallOrder;
+      expect(listPacks.mock.invocationCallOrder.at(-1)).toBeLessThan(nativeCall);
+      expect(store.styleForPack.mock.invocationCallOrder.at(-1)).toBeLessThan(nativeCall);
+    });
+
+    it('does not inspect SDK packs for an empty or unbound operation', async () => {
+      const { store, operation, listPacks, digestStyle, startNative } = await boundFixture();
+      store.current.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...operation, packId: null });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+          kind: 'unavailable',
+        });
+      }
+      expect(listPacks).not.toHaveBeenCalled();
+      expect(digestStyle).not.toHaveBeenCalled();
+      expect(startNative).not.toHaveBeenCalled();
+    });
+
+    it('rejects a missing, foreign or duplicate SDK pack before calling native', async () => {
+      const { store, pack, listPacks, digestStyle, startNative } = await boundFixture();
+      listPacks.mockResolvedValue([]);
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'missing-pack', packId,
+      });
+
+      const foreign = { ...pack, metadata: { ...pack.metadata, operationId: packId } };
+      listPacks.mockResolvedValue([foreign]);
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'conflict',
+      });
+
+      listPacks.mockResolvedValue([pack, { ...pack, id: operationId }]);
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'conflict',
+      });
+      expect(startNative).not.toHaveBeenCalled();
+    });
+
+    it('rejects changed bytes even when the style decodes to the same object', async () => {
+      const { store, saved, listPacks, digestStyle, startNative } = await boundFixture();
+      const changed = ` ${saved.styleJson}`;
+      store.styleForPack.mockResolvedValue({ ...saved, styleJson: changed });
+
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'conflict',
+      });
+      expect(digestStyle).toHaveBeenCalledExactlyOnceWith(changed);
+      expect(startNative).not.toHaveBeenCalled();
+    });
+
+    it('does not start when a bound pack has no saved style', async () => {
+      const { store, listPacks, digestStyle, startNative } = await boundFixture();
+      store.styleForPack.mockResolvedValue(null);
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'unavailable',
+      });
+      expect(digestStyle).not.toHaveBeenCalled();
+      expect(startNative).not.toHaveBeenCalled();
+    });
+
+    it.each(['bound id', 'saved bytes'] as const)(
+      'rechecks the %s after awaiting the digest',
+      async (changed) => {
+        const { store, operation, saved, listPacks, digestStyle, startNative } = await boundFixture();
+        digestStyle.mockImplementationOnce(async (value) => {
+          if (changed === 'bound id') store.current.mockResolvedValue({ ...operation, packId: operationId });
+          else store.styleForPack.mockResolvedValue({ ...saved, styleJson: `${saved.styleJson} ` });
+          return sha256(Buffer.from(value));
+        });
+
+        await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+          kind: 'conflict',
+        });
+        expect(startNative).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not start a pack that disappears during digest verification', async () => {
+      const { store, listPacks, digestStyle, startNative } = await boundFixture();
+      digestStyle.mockImplementationOnce(async (value) => {
+        listPacks.mockResolvedValue([]);
+        return sha256(Buffer.from(value));
+      });
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'missing-pack', packId,
+      });
+      expect(startNative).not.toHaveBeenCalled();
+    });
+
+    it.each(['busy', 'unavailable', 'conflict'] as const)('preserves native %s without reporting success', async (kind) => {
+      const { store, listPacks, digestStyle, startNative } = await boundFixture();
+      startNative.mockResolvedValue({ kind });
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({ kind });
+    });
+
+    it.each([null, { kind: 'started' }, { kind: 'started', packId: operationId }])(
+      'requires the exact bound ID from the native success response %j',
+      async (reply) => {
+        const { store, listPacks, digestStyle, startNative } = await boundFixture();
+        startNative.mockResolvedValue(reply);
+        await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+          kind: 'conflict',
+        });
+      },
+    );
+
+    it('only submits one native start for concurrent calls on the same repository', async () => {
+      const { store, listPacks, digestStyle, startNative } = await boundFixture();
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      startNative.mockImplementation(async () => {
+        entered.resolve();
+        await finish.promise;
+        return { kind: 'started', packId };
+      });
+
+      const pending = startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative);
+      await entered.promise;
+      try {
+        await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+          kind: 'busy',
+        });
+      } finally {
+        finish.resolve();
+      }
+      await expect(pending).resolves.toEqual({ kind: 'started', packId });
+      expect(startNative).toHaveBeenCalledTimes(1);
     });
   });
 });

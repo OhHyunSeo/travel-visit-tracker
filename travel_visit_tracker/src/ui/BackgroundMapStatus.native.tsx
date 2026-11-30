@@ -3,8 +3,10 @@ import { useFocusEffect } from 'expo-router';
 import { Text, View } from 'react-native';
 import {
   canPrepareInstalledBackgroundMapPack,
+  canStartInstalledBackgroundMapPack,
   prepareInstalledBackgroundMapPack,
   recoverInstalledBackgroundMapOperation,
+  startInstalledBackgroundMapPack,
 } from '../services/backgroundMapRecovery.native';
 import { Button } from './Button';
 import { styles } from './theme';
@@ -13,6 +15,8 @@ type MapStatus =
   | Awaited<ReturnType<typeof recoverInstalledBackgroundMapOperation>>
   | { kind: 'checking' }
   | { kind: 'error' };
+
+type PackAction = 'prepare' | 'start';
 
 export function backgroundMapStatusMessage(status: MapStatus): string {
   switch (status.kind) {
@@ -58,46 +62,62 @@ export function checkBackgroundMapStatus(update: (status: MapStatus) => void) {
 
 export function BackgroundMapStatus() {
   const [status, setStatus] = useState<MapStatus>({ kind: 'checking' });
-  const [preparing, setPreparing] = useState(false);
+  const [working, setWorking] = useState<PackAction | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const stopCheck = useRef<(() => void) | null>(null);
   const focused = useRef(false);
-  const preparationPending = useRef(false);
+  const pendingAction = useRef<PackAction | null>(null);
   const refresh = useCallback(() => {
     stopCheck.current?.();
     stopCheck.current = checkBackgroundMapStatus(setStatus);
   }, []);
 
-  const prepare = useCallback(async () => {
-    if (preparationPending.current) return;
-    preparationPending.current = true;
-    setPreparing(true);
-    setNotice(null);
-    stopCheck.current?.();
-    try {
-      const result = await prepareInstalledBackgroundMapPack();
-      if (!focused.current) return;
-      if (result.kind === 'prepared') {
-        setNotice('지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
-      } else if (result.kind === 'unavailable' || result.kind === 'busy') {
-        setNotice('지금은 지도 팩을 준비할 수 없습니다. 잠시 뒤 다시 시도해 주세요.');
+  const runPackAction = useCallback(
+    async (action: PackAction) => {
+      if (pendingAction.current) return;
+      pendingAction.current = action;
+      setWorking(action);
+      setNotice(null);
+      stopCheck.current?.();
+      try {
+        const result = await (action === 'prepare'
+          ? prepareInstalledBackgroundMapPack()
+          : startInstalledBackgroundMapPack());
+        if (!focused.current) return;
+        if (result.kind === 'prepared') {
+          setNotice('지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
+        } else if (result.kind === 'started') {
+          setNotice('배경 지도 다운로드를 시작했습니다.');
+        } else if (result.kind === 'unavailable' || result.kind === 'busy') {
+          setNotice(
+            action === 'prepare'
+              ? '지금은 지도 팩을 준비할 수 없습니다. 잠시 뒤 다시 시도해 주세요.'
+              : '지금은 지도 다운로드를 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.',
+          );
+        }
+        refresh();
+      } catch {
+        if (focused.current) {
+          setNotice(
+            action === 'prepare'
+              ? '지도 팩을 준비하지 못했습니다. 저장 상태를 다시 확인해 주세요.'
+              : '지도 다운로드를 시작하지 못했습니다. 저장 상태를 다시 확인해 주세요.',
+          );
+        }
+      } finally {
+        pendingAction.current = null;
+        if (focused.current) setWorking(null);
       }
-      refresh();
-    } catch {
-      if (focused.current)
-        setNotice('지도 팩을 준비하지 못했습니다. 저장 상태를 다시 확인해 주세요.');
-    } finally {
-      preparationPending.current = false;
-      if (focused.current) setPreparing(false);
-    }
-  }, [refresh]);
+    },
+    [refresh],
+  );
 
   useFocusEffect(
     useCallback(() => {
       focused.current = true;
       setNotice(null);
-      setPreparing(preparationPending.current);
-      if (!preparationPending.current) refresh();
+      setWorking(pendingAction.current);
+      if (!pendingAction.current) refresh();
       return () => {
         focused.current = false;
         stopCheck.current?.();
@@ -124,15 +144,24 @@ export function BackgroundMapStatus() {
       )}
       {status.kind === 'awaiting-pack' && canPrepareInstalledBackgroundMapPack() && (
         <Button
-          title={preparing ? '지도 팩 준비 중' : '지도 팩 준비하기'}
-          disabled={preparing}
-          onPress={prepare}
+          title={working === 'prepare' ? '지도 팩 준비 중' : '지도 팩 준비하기'}
+          disabled={working !== null}
+          onPress={() => runPackAction('prepare')}
         />
       )}
+      {status.kind === 'incomplete' &&
+        !status.downloading &&
+        canStartInstalledBackgroundMapPack() && (
+          <Button
+            title={working === 'start' ? '다운로드 시작 중' : '배경 지도 다운로드 시작'}
+            disabled={working !== null}
+            onPress={() => runPackAction('start')}
+          />
+        )}
       <Button
         title="저장 상태 다시 확인"
         secondary
-        disabled={status.kind === 'checking' || preparing}
+        disabled={status.kind === 'checking' || working !== null}
         onPress={refresh}
       />
     </View>

@@ -140,12 +140,13 @@ final class OfflineMapRequestPolicy: @unchecked Sendable {
   }
 
   @discardableResult
-  func unregisterActiveOperation(_ operation: TripPaintingMapQueuedResource) -> Bool {
+  func unregisterActiveOperation(_ operation: TripPaintingMapQueuedResource,
+                                 onDrained: (@Sendable () -> Void)? = nil) -> Bool {
     lock.lock()
     let previous = resources === operation ? beginRetiringResources() : nil
     lock.unlock()
     guard let previous else { return false }
-    finishRetiring(previous)
+    finishRetiring(previous, onDrained: onDrained)
     return true
   }
 
@@ -185,13 +186,15 @@ final class OfflineMapRequestPolicy: @unchecked Sendable {
     return resources
   }
 
-  private func finishRetiring(_ operation: TripPaintingMapQueuedResource) {
+  private func finishRetiring(_ operation: TripPaintingMapQueuedResource,
+                              onDrained: (@Sendable () -> Void)? = nil) {
     operation.queue.async { [self] in
       operation.close(notifyingWith: URLError(.cancelled)) { [self] in
         lock.lock()
         resources = nil
         isRetiring = false
         lock.unlock()
+        onDrained?()
       }
     }
   }

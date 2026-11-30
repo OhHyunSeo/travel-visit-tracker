@@ -12,6 +12,10 @@ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(isCacheOnly) {
   return @([TripPaintingMapBootstrap isCacheOnly]);
 }
 
+RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(canStartPreparedPack) {
+  return @([TripPaintingMapProvisioning canStartPreparedPack]);
+}
+
 RCT_REMAP_METHOD(validateDownloadScope,
                  validateDownloadScope:(NSString *)scopeJSON
                  styleJSON:(NSString *)styleJSON
@@ -60,6 +64,23 @@ RCT_REMAP_METHOD(resolveCompletedPackStyle,
   [TripPaintingMapProvisioning resolveCompletedPackStyle:packId styleJSON:styleJSON
                                             metadataJSON:metadataJSON
                                              completion:^(NSDictionary<NSString *, NSString *> *result) {
+    resolve(result);
+  }];
+}
+
+RCT_REMAP_METHOD(startPreparedPack,
+                 startPreparedPack:(NSString *)packId
+                 styleJSON:(NSString *)styleJSON
+                 metadataJSON:(NSString *)metadataJSON
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject) {
+  if (!packId || !styleJSON || !metadataJSON) {
+    resolve(@{ @"kind": @"unavailable" });
+    return;
+  }
+  [TripPaintingMapProvisioning startPreparedPack:packId styleJSON:styleJSON
+                                     metadataJSON:metadataJSON
+                                      completion:^(NSDictionary<NSString *, NSString *> *result) {
     resolve(result);
   }];
 }

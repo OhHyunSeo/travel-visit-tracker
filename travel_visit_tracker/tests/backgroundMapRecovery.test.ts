@@ -4,20 +4,34 @@ import { createBackgroundMapPackMetadata } from '../src/domain/backgroundMapPack
 import { planBackgroundMap } from '../src/domain/backgroundMapPlan';
 import {
   canPrepareInstalledBackgroundMapPack,
+  canStartInstalledBackgroundMapPack,
   prepareInstalledBackgroundMapPack,
   recoverInstalledBackgroundMapOperation,
+  startInstalledBackgroundMapPack,
 } from '../src/services/backgroundMapRecovery.native';
 
 const native = vi.hoisted(() => ({
   platform: { OS: 'ios' },
-  modules: { TripPaintingOfflineMaps: undefined as { prepareInactivePack?: ReturnType<typeof vi.fn> } | undefined },
+  modules: {
+    TripPaintingOfflineMaps: undefined as
+      | {
+          prepareInactivePack?: ReturnType<typeof vi.fn>;
+          canStartPreparedPack?: ReturnType<typeof vi.fn>;
+          startPreparedPack?: ReturnType<typeof vi.fn>;
+        }
+      | undefined,
+  },
   get: vi.fn(),
   getPacks: vi.fn(),
   getPackStatus: vi.fn(),
   prepareInactivePack: vi.fn(),
+  canStartPreparedPack: vi.fn(),
+  startPreparedPack: vi.fn(),
+  digestStyle: vi.fn(),
   openRepository: vi.fn(),
   current: vi.fn(),
   preparedDownloadRecord: vi.fn(),
+  styleForPack: vi.fn(),
   bindPack: vi.fn(),
 }));
 vi.mock('react-native', () => ({
@@ -27,6 +41,10 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('../src/storage/database', () => ({
   getBackgroundMapOperationRepository: native.openRepository,
+}));
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+  digestStringAsync: native.digestStyle,
 }));
 
 const id = '6800ff32-85b5-479a-a4bb-64929a6d5a80';
@@ -51,16 +69,71 @@ const complete = {
 beforeEach(() => {
   vi.resetAllMocks();
   native.platform.OS = 'ios';
-  native.modules.TripPaintingOfflineMaps = { prepareInactivePack: native.prepareInactivePack };
+  native.modules.TripPaintingOfflineMaps = {
+    prepareInactivePack: native.prepareInactivePack,
+    canStartPreparedPack: native.canStartPreparedPack,
+    startPreparedPack: native.startPreparedPack,
+  };
+  native.canStartPreparedPack.mockReturnValue(false);
   native.openRepository.mockResolvedValue({
     current: native.current,
     bindPack: native.bindPack,
     preparedDownloadRecord: native.preparedDownloadRecord,
+    styleForPack: native.styleForPack,
   });
   native.current.mockResolvedValue({ metadata, packId: null });
   native.bindPack.mockResolvedValue(true);
   native.get.mockReturnValue({ getPacks: native.getPacks, getPackStatus: native.getPackStatus });
   native.getPackStatus.mockResolvedValue(complete);
+});
+
+describe('explicit start of an installed background map pack', () => {
+  it.each(['default iOS', 'Android'] as const)(
+    'leaves SQLite, the SDK and hashing untouched when downloads are unavailable on %s',
+    async (condition) => {
+      if (condition === 'Android') {
+        native.platform.OS = 'android';
+        native.canStartPreparedPack.mockReturnValue(true);
+      }
+
+      expect(canStartInstalledBackgroundMapPack()).toBe(false);
+      await expect(startInstalledBackgroundMapPack()).resolves.toEqual({ kind: 'unavailable' });
+      expect(native.openRepository).not.toHaveBeenCalled();
+      expect(native.get).not.toHaveBeenCalled();
+      expect(native.digestStyle).not.toHaveBeenCalled();
+      expect(native.startPreparedPack).not.toHaveBeenCalled();
+      if (condition === 'Android') expect(native.canStartPreparedPack).not.toHaveBeenCalled();
+    },
+  );
+
+  it('starts the exact bound pack only on an explicit fixture-capable iOS call', async () => {
+    const styleJson = '{\n  "version": 8,\n  "sources": {}\n}';
+    native.canStartPreparedPack.mockReturnValue(true);
+    native.current.mockResolvedValue({ metadata, packId: id });
+    native.styleForPack.mockResolvedValue({ metadata, styleJson });
+    native.getPacks.mockResolvedValue([pack]);
+    native.getPackStatus.mockResolvedValue({ ...complete, state: 'inactive', completedResourceCount: 0, completedTileCount: 0 });
+    native.digestStyle.mockResolvedValue(metadata.localStyleSha256);
+    native.startPreparedPack.mockResolvedValue({ kind: 'started', packId: id });
+
+    vi.resetModules();
+    const service = await import('../src/services/backgroundMapRecovery.native');
+    expect(service.canStartInstalledBackgroundMapPack()).toBe(true);
+    expect(native.openRepository).not.toHaveBeenCalled();
+    expect(native.get).not.toHaveBeenCalled();
+    expect(native.digestStyle).not.toHaveBeenCalled();
+    expect(native.startPreparedPack).not.toHaveBeenCalled();
+
+    await expect(service.recoverInstalledBackgroundMapOperation()).resolves.toMatchObject({
+      kind: 'incomplete', packId: id, downloading: false,
+    });
+    expect(native.digestStyle).not.toHaveBeenCalled();
+    expect(native.startPreparedPack).not.toHaveBeenCalled();
+
+    await expect(service.startInstalledBackgroundMapPack()).resolves.toEqual({ kind: 'started', packId: id });
+    expect(native.digestStyle).toHaveBeenCalledExactlyOnceWith('SHA-256', styleJson);
+    expect(native.startPreparedPack).toHaveBeenCalledExactlyOnceWith(id, styleJson, JSON.stringify(metadata));
+  });
 });
 
 describe('explicit installed background map pack preparation', () => {

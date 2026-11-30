@@ -1,6 +1,9 @@
 import CoreLocation
 import Foundation
 import MapLibre
+#if TP_MAP_TRANSPORT_FIXTURE
+import Darwin
+#endif
 
 /// Reconciles a stored preparation with the SDK while the map remains strictly cache-only.
 @objc(TripPaintingMapProvisioning)
@@ -51,6 +54,195 @@ public final class TripPaintingMapProvisioning: NSObject {
       completion(completedStyle(packId: packId, styleJSON: styleJSON, metadataJSON: metadataJSON))
     }
   }
+
+  @objc public static func canStartPreparedPack() -> Bool {
+    #if TP_MAP_TRANSPORT_FIXTURE
+    return fixtureConfiguration.current != nil
+    #else
+    return false
+    #endif
+  }
+
+  @objc(startPreparedPack:styleJSON:metadataJSON:completion:)
+  public static func startPreparedPack(_ packId: String, styleJSON: String, metadataJSON: String,
+                                      completion: @escaping @Sendable ([String: String]) -> Void) {
+    DispatchQueue.main.async {
+      #if TP_MAP_TRANSPORT_FIXTURE
+      startFixture(packId: packId, styleJSON: styleJSON, metadataJSON: metadataJSON, completion: completion)
+      #else
+      completion(["kind": "unavailable"])
+      #endif
+    }
+  }
+
+  /// The fixture result confirms transport retirement. Read SDK state separately after suspension.
+  @objc(stopPreparedPack:completion:)
+  public static func stopPreparedPack(_ packId: String,
+                                     completion: @escaping @Sendable ([String: String]) -> Void) {
+    DispatchQueue.main.async {
+      #if TP_MAP_TRANSPORT_FIXTURE
+      guard let lease = fixtureLease, lease.packId == packId else { return completion(["kind": "unavailable"]) }
+      guard lease.phase != .retiring else { return completion(["kind": "busy"]) }
+      retireFixture(lease) { completion(["kind": "stopped", "packId": packId]) }
+      #else
+      completion(["kind": "unavailable"])
+      #endif
+    }
+  }
+
+  #if TP_MAP_TRANSPORT_FIXTURE
+  private struct FixtureConfiguration: Sendable {
+    let port: UInt16
+    let ledgerRoot: URL
+  }
+
+  private final class FixtureConfigurationStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var configuration: FixtureConfiguration?
+
+    var current: FixtureConfiguration? {
+      lock.withLock { configuration }
+    }
+
+    func setOnce(_ value: FixtureConfiguration) -> Bool {
+      lock.withLock {
+        guard configuration == nil else { return false }
+        configuration = value
+        return true
+      }
+    }
+  }
+
+  @MainActor private final class FixtureLease {
+    enum Phase: Equatable { case registering, running, retiring }
+
+    let token = UUID()
+    let packId: String
+    let pack: MLNOfflinePack
+    let adapter: TripPaintingMapQueuedResource
+    var phase: Phase = .registering
+    var observations: [any NSObjectProtocol] = []
+
+    init(packId: String, pack: MLNOfflinePack, adapter: TripPaintingMapQueuedResource) {
+      self.packId = packId
+      self.pack = pack
+      self.adapter = adapter
+    }
+  }
+
+  private static let fixtureConfiguration = FixtureConfigurationStore()
+  @MainActor private static var fixtureLease: FixtureLease?
+
+  /// Installed only by the isolated native fixture, before its first explicit action.
+  @MainActor static func configureFixtureStart(port: UInt16, ledgerRoot: URL) -> Bool {
+    guard port >= 1024, ledgerRoot.isFileURL, !ledgerRoot.path.utf8.contains(0) else { return false }
+    let root = ledgerRoot.resolvingSymlinksInPath().standardizedFileURL
+    guard isDirectory(root) else { return false }
+    return fixtureConfiguration.setOnce(FixtureConfiguration(port: port, ledgerRoot: root))
+  }
+
+  @MainActor private static func startFixture(packId: String, styleJSON: String, metadataJSON: String,
+                                              completion: @escaping ResultHandler) {
+    guard !preparing, fixtureLease == nil else { return completion(["kind": "busy"]) }
+    guard let configuration = fixtureConfiguration.current, isCanonicalPackId(packId),
+          TripPaintingMapBootstrap.isCacheOnly(),
+          let route = TripPaintingMapOperationRoute(styleJSON: styleJSON, metadataJSON: metadataJSON),
+          let packs = MLNOfflineStorage.shared.packs
+    else { return completion(["kind": "unavailable"]) }
+
+    let pack: MLNOfflinePack
+    switch storedMatch(packs, route: route, metadataJSON: metadataJSON, boundId: packId) {
+    case .exact(let stored, _, .alias): pack = stored
+    case .conflict: return completion(["kind": "conflict"])
+    case .missing, .unavailable, .exact: return completion(["kind": "unavailable"])
+    }
+    guard pack.state != .active else { return completion(["kind": "busy"]) }
+    guard pack.state == .inactive else { return completion(["kind": "unavailable"]) }
+
+    let directory = configuration.ledgerRoot.appendingPathComponent(route.scope.operationId, isDirectory: true)
+    let creation = mkdir(directory.path, S_IRWXU)
+    guard (creation == 0 || errno == EEXIST), isDirectory(directory) else {
+      return completion(["kind": "unavailable"])
+    }
+    let queue = DispatchQueue(label: "TripPaintingMapFixtureDownload")
+    guard let requests = TripPaintingMapRequestQueue(scope: route.scope, directory: directory,
+                                                     opening: creation == 0 ? .newOperation : .resumeOperation,
+                                                     destination: .loopbackFixture(configuration.port),
+                                                     queue: queue, timeout: 30)
+    else { return completion(["kind": "unavailable"]) }
+    let adapter = TripPaintingMapQueuedResource(route: route, requests: requests, queue: queue, maximumBodyBytes: 4096)
+    let lease = FixtureLease(packId: packId, pack: pack, adapter: adapter)
+    fixtureLease = lease
+    queue.async {
+      let registered = OfflineMapRequestGuard.policy.registerActiveOperation(adapter) == route.styleURL
+      DispatchQueue.main.async {
+        finishFixtureStart(lease, registered: registered, metadataJSON: metadataJSON, completion: completion)
+      }
+    }
+  }
+
+  @MainActor private static func finishFixtureStart(_ lease: FixtureLease, registered: Bool, metadataJSON: String,
+                                                    completion: @escaping ResultHandler) {
+    guard fixtureLease === lease, lease.phase == .registering else { return completion(["kind": "unavailable"]) }
+    let route = lease.adapter.route
+    guard registered, OfflineMapRequestGuard.policy.isActive(lease.adapter),
+          let packs = MLNOfflineStorage.shared.packs,
+          case .exact(let pack, _, .alias) = storedMatch(packs, route: route, metadataJSON: metadataJSON,
+                                                         boundId: lease.packId),
+          pack === lease.pack, pack.state == .inactive
+    else {
+      retireFixture(lease) { completion(["kind": "unavailable"]) }
+      return
+    }
+
+    lease.phase = .running
+    let center = NotificationCenter.default
+    lease.observations = [
+      center.addObserver(forName: .MLNOfflinePackProgressChanged, object: pack, queue: .main) { [weak lease] _ in
+        MainActor.assumeIsolated {
+          guard let lease, fixtureLease === lease, lease.phase == .running else { return }
+          if lease.pack.state == .complete || lease.pack.state == .invalid { retireFixture(lease) }
+        }
+      },
+      center.addObserver(forName: .MLNOfflinePackError, object: pack, queue: .main) { [weak lease] _ in
+        MainActor.assumeIsolated {
+          guard let lease, fixtureLease === lease, lease.phase == .running else { return }
+          retireFixture(lease)
+        }
+      },
+    ]
+    pack.resume()
+    completion(["kind": "started", "packId": lease.packId])
+  }
+
+  @MainActor private static func retireFixture(_ lease: FixtureLease, completion: (@Sendable () -> Void)? = nil) {
+    guard fixtureLease === lease, lease.phase != .retiring else { return }
+    let wasRunning = lease.phase == .running
+    lease.phase = .retiring
+    for observation in lease.observations { NotificationCenter.default.removeObserver(observation) }
+    lease.observations.removeAll()
+    if wasRunning, lease.pack.state != .complete, lease.pack.state != .invalid { lease.pack.suspend() }
+    let adapter = lease.adapter
+    let token = lease.token
+    let drained: @Sendable () -> Void = {
+      DispatchQueue.main.async {
+        guard fixtureLease?.token == token else { return }
+        fixtureLease = nil
+        completion?()
+      }
+    }
+    adapter.queue.async {
+      if !OfflineMapRequestGuard.policy.unregisterActiveOperation(adapter, onDrained: drained) {
+        adapter.close(notifyingWith: URLError(.cancelled), onDrained: drained)
+      }
+    }
+  }
+
+  private static func isDirectory(_ path: URL) -> Bool {
+    var info = stat()
+    return lstat(path.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
+  }
+  #endif
 
   @MainActor private static func completedStyle(packId: String, styleJSON: String,
                                                 metadataJSON: String) -> [String: String] {
