@@ -37,6 +37,21 @@ def south_preparation_plan():
             'southPreparationObservation': SOUTH_PREPARATION}
 
 
+def south_prepared_coarse_plan():
+    return {**south_preparation_plan(), 'id': 'coastal-south-passive-first-return-189-v1',
+            'coarseObservation': OBSERVATION,
+            'fixedReturnAcceptance': {key: RETURN_POLICY[key]
+                                      for key in ('cameraTolerancePixels', 'sampleOverlapPercent')}}
+
+
+def coarse_return_observation_plan(mode):
+    if mode == 'south-preparation':
+        return south_preparation_plan()
+    if mode == 'south-prepared-coarse':
+        return south_prepared_coarse_plan()
+    return coarse_return_plan()
+
+
 def require_south_control(start, before):
     drift = displacement(start, before)
     if max(map(abs, drift)) > SOUTH_PREPARATION['maximumControlDriftPixels']:
@@ -44,9 +59,9 @@ def require_south_control(start, before):
     return drift
 
 
-def verify_south_preparation(directory, start, pid):
+def verify_south_preparation(directory, start, pid, *, allow_coarse=False):
     root = directory / 'south-preparation-observation'
-    if (directory/'coarse-return-observation').exists() or (directory/'pan-return').exists():
+    if (directory/'pan-return').exists() or (not allow_coarse and (directory/'coarse-return-observation').exists()):
         raise ValueError('South preparation must be separate from return input')
     if json.loads(read_bounded(root/'gesture.json', LOG_LIMIT)) != SOUTH_PREPARATION['gesture']:
         raise ValueError('South preparation gesture differs from the fixed input')
@@ -95,7 +110,25 @@ def require_tile_samples(metrics):
         raise ValueError('Coarse observation lost its dimensions or either cached tile')
 
 
-def verify_coarse_return(directory, start, pid):
+def tile_overlap(start_frame, after_frame):
+    overlaps = {}
+    for zoom, label in ((8, 'top'), (9, 'bottom')):
+        initial_samples = map_frame(start_frame, product_tab=True, zoom=zoom)[1]
+        observed_samples = map_frame(after_frame, product_tab=True, zoom=zoom)[1]
+        overlaps[label] = {'start': len(initial_samples), 'observed': len(observed_samples),
+                           'overlap': len(initial_samples & observed_samples)}
+    return overlaps
+
+
+def fixed_return_check(error, overlaps):
+    tile_passed = {name: tile['overlap'] * 100 >= max(tile['start'], tile['observed']) * RETURN_POLICY['sampleOverlapPercent']
+                   for name, tile in overlaps.items()}
+    camera_passed = max(map(abs, error)) <= RETURN_POLICY['cameraTolerancePixels']
+    return {'passed': camera_passed and all(tile_passed.values()), 'cameraPassed': camera_passed,
+            'tilesPassed': tile_passed, 'cameraErrorPixels': error, 'tileSamples': overlaps}
+
+
+def verify_coarse_return(directory, start, pid, *, assess_final=False):
     root = directory / 'coarse-return-observation'
     if (directory / 'pan-return').exists():
         raise ValueError('Coarse observation must be separate from the return trial')
@@ -111,19 +144,19 @@ def verify_coarse_return(directory, start, pid):
     drift = displacement(after, reasserted)
     start_frame = read_bounded(directory / 'pan-start/screen.png', PNG_LIMIT)
     after_frame = read_bounded(root / 'after-passive/screen.png', PNG_LIMIT)
-    overlaps = {}
-    for zoom, label in ((8, 'top'), (9, 'bottom')):
-        initial_samples = map_frame(start_frame, product_tab=True, zoom=zoom)[1]
-        observed_samples = map_frame(after_frame, product_tab=True, zoom=zoom)[1]
-        overlaps[label] = {'start': len(initial_samples), 'observed': len(observed_samples),
-                           'overlap': len(initial_samples & observed_samples)}
-    return {'observationsOnly': True, 'entryErrorPixels': entry, 'passiveScreenDelta': movement,
-            'reassertScreenDelta': drift, 'residualErrorPixels': camera_error(after['center'], start['center']),
-            'projectedHistoricalResidualYPixels': OBSERVATION['historicalErrorYPixels'] + movement[1],
-            'tileSamples': overlaps, 'followUpCandidate': follow_up_candidate(entry, movement, drift, overlaps)}
+    overlaps = tile_overlap(start_frame, after_frame)
+    report = {'observationsOnly': True, 'entryErrorPixels': entry, 'passiveScreenDelta': movement,
+              'reassertScreenDelta': drift, 'residualErrorPixels': camera_error(after['center'], start['center']),
+              'projectedHistoricalResidualYPixels': OBSERVATION['historicalErrorYPixels'] + movement[1],
+              'tileSamples': overlaps, 'followUpCandidate': follow_up_candidate(entry, movement, drift, overlaps)}
+    if assess_final:
+        final_frame = read_bounded(root / 'after-zoom9/screen.png', PNG_LIMIT)
+        report['fixedReturnCheck'] = fixed_return_check(camera_error(reasserted['center'], start['center']),
+                                                       tile_overlap(start_frame, final_frame))
+    return report
 
 
-def capture_coarse_return(command, directory, package, activity, pid, start):
+def capture_coarse_return(command, directory, package, activity, pid, start, *, assess_final=False):
     root = directory / 'coarse-return-observation'
     root.mkdir(mode=0o700)
     for label, phase in OBSERVATION['requiredSnapshotPhases']:
@@ -139,5 +172,5 @@ def capture_coarse_return(command, directory, package, activity, pid, start):
             write_capture(root / 'gesture.json', json.dumps(gesture).encode())
             command(512, 'shell', 'input', 'swipe', *map(str, gesture))
             time.sleep(OBSERVATION['waitAfterInputSeconds'])
-    report = verify_coarse_return(directory, start, pid)
+    report = verify_coarse_return(directory, start, pid, assess_final=assess_final)
     write_capture(root / 'response.json', json.dumps(report, sort_keys=True).encode())

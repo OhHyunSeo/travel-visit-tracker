@@ -101,7 +101,8 @@ def samples(directory, name):
 
 
 def verify_row_pan(directory, pid, *, require_midpoint=False, observe_coarse_return=False):
-    observe_south = observe_coarse_return == 'south-preparation'
+    prepared_coarse = observe_coarse_return == 'south-prepared-coarse'
+    observe_south = prepared_coarse or observe_coarse_return == 'south-preparation'
     baseline = json.loads(read_bounded(directory / 'restored-source.json', LOG_LIMIT))
     dimensions, orange, blue = samples(directory, 'restored.png')
     returning = False
@@ -116,8 +117,8 @@ def verify_row_pan(directory, pid, *, require_midpoint=False, observe_coarse_ret
     if plan_path.exists():
         plan = json.loads(read_bounded(plan_path, LOG_LIMIT))
         if observe_coarse_return:
-            from coarse_return_trial import coarse_return_plan, south_preparation_plan
-            expected = south_preparation_plan() if observe_south else coarse_return_plan()
+            from coarse_return_trial import coarse_return_observation_plan
+            expected = coarse_return_observation_plan(observe_coarse_return)
             if plan != expected:
                 raise ValueError('Coarse return observation differs from the predeclared plan')
         single_correction = bool(observe_coarse_return) or plan == midpoint_correction_plan()
@@ -177,9 +178,18 @@ def verify_row_pan(directory, pid, *, require_midpoint=False, observe_coarse_ret
             raise ValueError('Return trial did not first expose the wider southern tile')
         if observe_south:
             from coarse_return_trial import verify_south_preparation
-            return {'baselineBottomTileSamples': blue, 'viewIdentity': baseline['viewIdentity'],
-                    'phases': result, 'preparation': preparation,
-                    'southPreparationObservation': verify_south_preparation(directory, baseline, pid)}
+            south_observation = verify_south_preparation(directory, baseline, pid, allow_coarse=prepared_coarse)
+            report = {'baselineBottomTileSamples': blue, 'viewIdentity': baseline['viewIdentity'],
+                      'phases': result, 'preparation': preparation, 'southPreparationObservation': south_observation}
+            if not prepared_coarse:
+                return report
+            from coarse_return_trial import verify_coarse_return
+            coarse_observation = verify_coarse_return(directory, baseline, pid, assess_final=True)
+            fixed = coarse_observation['fixedReturnCheck']
+            if not fixed['passed']:
+                raise ValueError(f'Fixed return did not meet the 2px/80% gate (camera {fixed["cameraErrorPixels"]}, '
+                                 f'tiles {fixed["tilesPassed"]})')
+            return {**report, 'coarseObservation': coarse_observation}
         if observe_coarse_return:
             from coarse_return_trial import verify_coarse_return
             return {'baselineBottomTileSamples': blue, 'viewIdentity': baseline['viewIdentity'],
@@ -238,7 +248,8 @@ def capture_settled(command, root, package, activity, pid, baseline, phase='zoom
 
 
 def capture_row_pan(command, directory, package, activity, pid, *, midpoint=False, observe_coarse_return=False):
-    observe_south = observe_coarse_return == 'south-preparation'
+    prepared_coarse = observe_coarse_return == 'south-prepared-coarse'
+    observe_south = prepared_coarse or observe_coarse_return == 'south-preparation'
     width, height = samples(directory, 'restored.png')[0]
     midpoint = midpoint or bool(observe_coarse_return)
     if midpoint and (width, height) != COAST_DIMENSIONS:
@@ -247,8 +258,8 @@ def capture_row_pan(command, directory, package, activity, pid, *, midpoint=Fals
     # Freeze the prospective plan before any gesture; old captures remain separate.
     plan = midpoint_correction_plan() if midpoint else return_plan(measured=True)
     if observe_coarse_return:
-        from coarse_return_trial import coarse_return_plan, south_preparation_plan
-        plan = south_preparation_plan() if observe_south else coarse_return_plan()
+        from coarse_return_trial import coarse_return_observation_plan
+        plan = coarse_return_observation_plan(observe_coarse_return)
     write_capture(directory / 'row-pan-plan.json', json.dumps(plan, sort_keys=True).encode())
     require_foreground(command, activity)
     if running_pid(command, package) != pid:
@@ -319,12 +330,14 @@ def capture_row_pan(command, directory, package, activity, pid, *, midpoint=Fals
                 southern['topTileSamples'] < 40 or
                 southern['bottomTileSamples'] < max(300, report['baseline']['bottomTileSamples'] * 4)):
             raise ValueError('Return trial did not first expose the wider southern tile')
-    if observe_south:
+    if observe_south and not prepared_coarse:
         return verify_row_pan(directory, pid, observe_coarse_return=observe_coarse_return)
     if observe_coarse_return:
-        from coarse_return_trial import capture_coarse_return
-        capture_coarse_return(command, directory, package, activity, pid, prepared)
-        return verify_row_pan(directory, pid, observe_coarse_return=True)
+        from coarse_return_trial import capture_coarse_return, verify_south_preparation
+        if prepared_coarse:
+            verify_south_preparation(directory, prepared, pid, allow_coarse=True)
+        capture_coarse_return(command, directory, package, activity, pid, prepared, assess_final=prepared_coarse)
+        return verify_row_pan(directory, pid, observe_coarse_return=observe_coarse_return)
     from row_return_trial import capture_row_return, MEASURED_RETURN_POLICY
     report['returned'] = capture_row_return(command,directory,package,activity,pid,prepared,(width,height),MEASURED_RETURN_POLICY,
                                             observed_only=midpoint)

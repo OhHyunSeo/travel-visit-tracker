@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from coarse_return_trial import (OBSERVATION, SOUTH_PREPARATION, capture_coarse_return, coarse_return_plan,
-                                 follow_up_candidate, south_preparation_plan, verify_south_preparation)
+                                 fixed_return_check, follow_up_candidate, south_preparation_plan,
+                                 south_prepared_coarse_plan, verify_south_preparation)
 from row_pan_trial import midpoint_correction_plan
 from row_return_trial import check_observed_gesture
 
@@ -36,6 +37,20 @@ class CoarseReturnObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'input \+189px'):
             check_observed_gesture(0, OBSERVATION['historicalErrorYPixels'], OBSERVATION['gesture'])
 
+    def test_fixed_return_plan_preserves_exact_final_boundaries(self):
+        plan = south_prepared_coarse_plan()
+        self.assertEqual(plan['southPreparationObservation'], SOUTH_PREPARATION)
+        self.assertEqual(plan['coarseObservation'], OBSERVATION)
+        self.assertEqual(plan['fixedReturnAcceptance'], {'cameraTolerancePixels': 2, 'sampleOverlapPercent': 80})
+        tiles = {'top': {'start': 100, 'observed': 99, 'overlap': 80},
+                 'bottom': {'start': 98, 'observed': 100, 'overlap': 80}}
+        self.assertTrue(fixed_return_check([2, -2], tiles)['passed'])
+        self.assertFalse(fixed_return_check([0, -2.001], tiles)['cameraPassed'])
+        tiles['bottom']['overlap'] = 79
+        result = fixed_return_check([0, 0], tiles)
+        self.assertFalse(result['passed'])
+        self.assertEqual(result['tilesPassed'], {'top': True, 'bottom': False})
+
     def test_follow_up_requires_unchanged_final_gates_or_observed_fine_stage(self):
         entry = [0, OBSERVATION['historicalErrorYPixels']]
         tiles = {'top': {'start': 100, 'observed': 100, 'overlap': 80},
@@ -65,9 +80,11 @@ class CoarseReturnObservationTests(unittest.TestCase):
                         commands.append(args)
 
                     if eligible:
-                        capture_coarse_return(command, root, 'package', 'activity', 700, {'center': [128.5, 35]})
+                        capture_coarse_return(command, root, 'package', 'activity', 700, {'center': [128.5, 35]},
+                                              assess_final=True)
                     else:
                         with self.assertRaisesRegex(ValueError, 'outside its entry neighborhood'):
-                            capture_coarse_return(command, root, 'package', 'activity', 700, {'center': [128.5, 35]})
+                            capture_coarse_return(command, root, 'package', 'activity', 700, {'center': [128.5, 35]},
+                                                  assess_final=True)
                 self.assertEqual(commands, [(512, 'shell', 'input', 'swipe', '360', '614', '360', '803', '500')] if eligible else [])
                 self.assertFalse((root / 'pan-return').exists())

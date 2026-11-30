@@ -285,6 +285,14 @@ gesture separately from the difference after zoom reassertion. Replay with
 `--row-pan --observe-coarse-return south-preparation`. This mode leaves the
 189px observation and the return gates unchanged.
 
+Use `--rn-observe-coarse-return south-prepared-coarse` to keep that passive-
+first order and send the fixed 189px swipe once when the existing coarse
+entry checks pass. The final `zoom9` center and screen must meet the existing
+2px per-axis and 80% per-tile overlap criteria. A failed final check stays in
+`coarse-return-observation/response.json`, with storage and request checks
+reported separately. Replay with `--row-pan --observe-coarse-return
+south-prepared-coarse`.
+
 `--rn-small-pan --rn-horizontal-small-pan` selects a separate observation plan
 on the same 720×1280 zoom-9 fixture. Replay with `--small-pan --horizontal-small-pan`.
 After the 168px preparation swipe, run a no-input control, the left/right 12px
