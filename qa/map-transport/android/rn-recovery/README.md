@@ -74,6 +74,8 @@ pack with the zoom-eight and zoom-nine tiles. Use the pinned three-connection
 relay built from `sdk-smoke/FixtureLoopbackRelay.java`. The current build
 forwards up to three TLS connections independently within one 30-second
 deadline, so an open connection cannot block acceptance of the next tile.
+When one connection fails, the other accepted connections can finish within
+that deadline. The full relay result still fails and emits no completion line.
 The earlier pinned relay remains available for repeatability of old fixtures.
 The download must link
 both distinct tile coordinates to the same region and report three resources,

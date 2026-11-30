@@ -82,7 +82,21 @@ public final class FixtureLoopbackRelay {
         });
       }
       listener.close();
-      return await(transfers, deadline) + await(transfers, deadline) + await(transfers, deadline);
+      int total = 0;
+      IOException failure = null;
+      for (int i = 0; i < clients.size(); i++) {
+        Future<Integer> finished = nextTransfer(transfers, deadline);
+        try {
+          total += finished.get();
+        } catch (ExecutionException error) {
+          // Let healthy connections finish within the same deadline before failing the run.
+          IOException connectionFailure = new IOException("Fixture relay connection failed", error.getCause());
+          if (failure == null) failure = connectionFailure;
+          else failure.addSuppressed(connectionFailure);
+        }
+      }
+      if (failure != null) throw failure;
+      return total;
     } finally {
       connections.shutdownNow();
       for (Socket client : clients) {
@@ -149,13 +163,19 @@ public final class FixtureLoopbackRelay {
 
   private static int await(ExecutorCompletionService<Integer> transfers, long deadline)
       throws IOException, InterruptedException {
-    Future<Integer> finished = transfers.poll(remainingMillis(deadline), TimeUnit.MILLISECONDS);
-    if (finished == null) throw new SocketTimeoutException("Fixture relay deadline exceeded");
+    Future<Integer> finished = nextTransfer(transfers, deadline);
     try {
       return finished.get();
     } catch (ExecutionException error) {
       throw new IOException("Fixture relay transfer failed", error.getCause());
     }
+  }
+
+  private static Future<Integer> nextTransfer(ExecutorCompletionService<Integer> transfers, long deadline)
+      throws SocketTimeoutException, InterruptedException {
+    Future<Integer> finished = transfers.poll(remainingMillis(deadline), TimeUnit.MILLISECONDS);
+    if (finished == null) throw new SocketTimeoutException("Fixture relay deadline exceeded");
+    return finished;
   }
 
   private static int remainingMillis(long deadline) throws SocketTimeoutException {

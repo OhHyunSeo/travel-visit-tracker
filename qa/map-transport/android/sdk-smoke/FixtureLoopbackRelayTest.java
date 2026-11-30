@@ -4,6 +4,7 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,6 +17,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -146,6 +148,57 @@ public final class FixtureLoopbackRelayTest {
     System.out.println("Fixture relay PASS: a later exchange completes while the first remains open");
   }
 
+  private static void resetDoesNotCancelPeers(ExecutorService work) throws Exception {
+    try (ServerSocket listener = listen(); ServerSocket target = listen()) {
+      int port = listener.getLocalPort();
+      Future<Integer> relay = work.submit(() -> FixtureLoopbackRelay.relayThree(listener,
+          (InetSocketAddress) target.getLocalSocketAddress(), System.nanoTime() + TimeUnit.SECONDS.toNanos(8)));
+      try (Socket first = new Socket("127.0.0.1", port); Socket firstUpstream = target.accept();
+           Socket second = new Socket("127.0.0.1", port); Socket secondUpstream = target.accept();
+           Socket third = new Socket("127.0.0.1", port); Socket thirdUpstream = target.accept()) {
+        firstUpstream.setSoTimeout(2_000);
+        first.getOutputStream().write(73);
+        require(firstUpstream.getInputStream().read() == 73, "resetting connection forwarded its request prefix");
+        first.setSoLinger(true, 0);
+        first.close();
+        require(firstUpstream.getInputStream().read() == -1, "the reset closed only its upstream socket");
+        try {
+          relay.get(700, TimeUnit.MILLISECONDS);
+          throw new AssertionError("the relay reported completion while both peers were idle");
+        } catch (ExecutionException error) {
+          throw new AssertionError("one socket reset terminated the relay while both peers were idle", error);
+        } catch (TimeoutException expected) {
+          // The coordinator must still be waiting for the two healthy exchanges.
+        }
+        exchange(second, secondUpstream, 87);
+        exchange(third, thirdUpstream, 91);
+        try {
+          relay.get(3, TimeUnit.SECONDS);
+          throw new AssertionError("a failed connection counted as successful relay completion");
+        } catch (ExecutionException expected) {
+          Throwable failure = expected.getCause();
+          while (failure != null && !(failure instanceof SocketException)) failure = failure.getCause();
+          require(failure != null && failure.getMessage().contains("reset") && listener.isClosed(),
+              "the aggregate result retains the reset after the healthy exchanges finish");
+        }
+      }
+    }
+    System.out.println("Fixture relay PASS: two healthy exchanges completed independently of a reset");
+  }
+
+  private static void exchange(Socket client, Socket upstream, int request) throws IOException {
+    client.setSoTimeout(2_000);
+    upstream.setSoTimeout(2_000);
+    client.getOutputStream().write(request);
+    client.shutdownOutput();
+    require(upstream.getInputStream().read() == request && upstream.getInputStream().read() == -1,
+        "healthy request and EOF crossed the relay");
+    upstream.getOutputStream().write(request + 1);
+    upstream.shutdownOutput();
+    require(client.getInputStream().read() == request + 1 && client.getInputStream().read() == -1,
+        "healthy response and EOF crossed the relay");
+  }
+
   public static void main(String[] args) throws Exception {
     if (args.length != 2) throw new IllegalArgumentException("Usage: FixtureLoopbackRelayTest <fixture.p12> <fixture.der>");
     ExecutorService work = Executors.newSingleThreadExecutor();
@@ -154,6 +207,7 @@ public final class FixtureLoopbackRelayTest {
       byteLimit(work);
       deadline(work);
       concurrentConnections(work);
+      resetDoesNotCancelPeers(work);
     } finally {
       work.shutdownNow();
       require(work.awaitTermination(3, TimeUnit.SECONDS), "host test executor exits");
