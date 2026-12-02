@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.util.Arrays;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -199,6 +200,59 @@ public final class FixtureLoopbackRelayTest {
         "healthy response and EOF crossed the relay");
   }
 
+  private static void truncatedResponseReset(ExecutorService work) throws Exception {
+    try (ServerSocket source = listen(); ServerSocket target = listen();
+         Socket relayInput = new Socket("127.0.0.1", source.getLocalPort()); Socket upstream = source.accept();
+         Socket relayOutput = new Socket("127.0.0.1", target.getLocalPort()); Socket client = target.accept()) {
+      client.setSoTimeout(2_000);
+      byte[] prefix = "unfinished".getBytes(StandardCharsets.US_ASCII);
+      Future<Integer> copy = work.submit(() -> FixtureLoopbackRelay.copy(relayInput, relayOutput, 1, "upstream"));
+      upstream.getOutputStream().write(prefix);
+      require(Arrays.equals(client.getInputStream().readNBytes(prefix.length), prefix), "client received only the prefix");
+      upstream.setSoLinger(true, 0);
+      upstream.close();
+      try {
+        copy.get(2, TimeUnit.SECONDS);
+        throw new AssertionError("read reset was counted as finished response");
+      } catch (ExecutionException expected) {
+        require(expected.getCause() instanceof SocketException && expected.getCause().getMessage().contains("reset"),
+            "truncated response kept its actual read reset");
+      }
+    }
+    System.out.println("Fixture relay PASS: a partial response followed by a read reset remains an error");
+  }
+
+  private static void shutdownAfterEof(ExecutorService work, byte[] response, IOException shutdownError,
+                                       String direction, boolean accepted) throws Exception {
+    try (ServerSocket source = listen(); ServerSocket target = listen();
+         Socket relayInput = new Socket("127.0.0.1", source.getLocalPort()); Socket upstream = source.accept();
+         Socket relayOutput = new Socket("127.0.0.1", target.getLocalPort()) {
+           @Override public void shutdownOutput() throws IOException { throw shutdownError; }
+         }; Socket client = target.accept()) {
+      client.setSoTimeout(2_000);
+      Future<Integer> copy = work.submit(() -> FixtureLoopbackRelay.copy(relayInput, relayOutput, 1, direction));
+      upstream.getOutputStream().write(response);
+      upstream.shutdownOutput();
+      require(Arrays.equals(client.getInputStream().readNBytes(response.length), response), "received the exact bytes before EOF");
+      try {
+        int forwarded = copy.get(2, TimeUnit.SECONDS);
+        require(accepted && forwarded == response.length, "unexpected output shutdown acceptance");
+      } catch (ExecutionException error) {
+        if (accepted || error.getCause() != shutdownError) throw error;
+      }
+    }
+  }
+
+  private static void outputDisconnectedAfterResponse(ExecutorService work) throws Exception {
+    byte[] response = "complete fixture response".getBytes(StandardCharsets.US_ASCII);
+    IOException disconnected = new IOException("shutdown failed: ENOTCONN (Transport endpoint is not connected)");
+    shutdownAfterEof(work, response, disconnected, "upstream", true);
+    shutdownAfterEof(work, new byte[0], disconnected, "upstream", false);
+    shutdownAfterEof(work, response, disconnected, "client", false);
+    shutdownAfterEof(work, response, new SocketException("Broken pipe"), "upstream", false);
+    System.out.println("Fixture relay PASS: only response EOF with forwarded bytes tolerates the Android ENOTCONN shutdown error");
+  }
+
   public static void main(String[] args) throws Exception {
     if (args.length != 2) throw new IllegalArgumentException("Usage: FixtureLoopbackRelayTest <fixture.p12> <fixture.der>");
     ExecutorService work = Executors.newSingleThreadExecutor();
@@ -208,6 +262,8 @@ public final class FixtureLoopbackRelayTest {
       deadline(work);
       concurrentConnections(work);
       resetDoesNotCancelPeers(work);
+      truncatedResponseReset(work);
+      outputDisconnectedAfterResponse(work);
     } finally {
       work.shutdownNow();
       require(work.awaitTermination(3, TimeUnit.SECONDS), "host test executor exits");

@@ -127,7 +127,7 @@ public final class FixtureLoopbackRelay {
     }
   }
 
-  private static int copy(Socket from, Socket to, int connection, String direction) throws IOException {
+  static int copy(Socket from, Socket to, int connection, String direction) throws IOException {
     InputStream input = from.getInputStream();
     OutputStream output = to.getOutputStream();
     byte[] buffer = new byte[4096];
@@ -149,6 +149,14 @@ public final class FixtureLoopbackRelay {
         forwarded += read;
       }
     } catch (IOException error) {
+      if (connection != 0 && "upstream".equals(direction) && "shutdown-output".equals(operation)
+          && forwarded > 0 && error.getMessage() != null
+          && error.getMessage().startsWith("shutdown failed: ENOTCONN (")) {
+        // The response reached EOF and every write succeeded. The peer has already closed.
+        // The other copy still has to finish, and the runner checks the actual stored payloads.
+        trace(connection, "upstream-output-already-disconnected bytes=" + forwarded);
+        return forwarded;
+      }
       trace(connection, direction + "-" + operation + "-failed bytes=" + forwarded
           + " type=" + error.getClass().getSimpleName() + " message=" + error.getMessage());
       throw error;

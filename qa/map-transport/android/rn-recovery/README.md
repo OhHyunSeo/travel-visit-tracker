@@ -76,6 +76,10 @@ forwards up to three TLS connections independently within one 30-second
 deadline, so an open connection cannot block acceptance of the next tile.
 When one connection fails, the other accepted connections can finish within
 that deadline. The full relay result still fails and emits no completion line.
+An Android `ENOTCONN` from shutting down the client output after forwarding
+response bytes and reading upstream EOF is treated as a finished half-close.
+Read resets and write errors still fail. The runner still validates the
+application result, all server responses, the stored payloads and the journal.
 The earlier pinned relay remains available for repeatability of old fixtures.
 The download must link
 both distinct tile coordinates to the same region and report three resources,
