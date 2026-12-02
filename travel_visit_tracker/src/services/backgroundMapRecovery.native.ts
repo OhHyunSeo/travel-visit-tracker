@@ -5,6 +5,7 @@ import { getBackgroundMapOperationRepository } from '../storage/database';
 import {
   prepareInactiveBackgroundMapPack,
   recoverBackgroundMapOperation,
+  removeBoundBackgroundMapPack,
   startBoundBackgroundMapPack,
 } from './backgroundMapOperation';
 
@@ -21,6 +22,7 @@ type PackStartModule = {
   startPreparedPack(packId: string, styleJSON: string, metadataJSON: string): Promise<unknown>;
   stopPreparedPack?(packId: string): Promise<unknown>;
   storageFullForPack?(packId: string): Promise<unknown>;
+  removeStoredPack?(packId: string, styleJSON: string, metadataJSON: string): Promise<unknown>;
 };
 
 function nativePackStart(): PackStartModule | undefined {
@@ -67,6 +69,25 @@ export async function stopInstalledBackgroundMapPack(packId: string) {
       return { kind: 'stopped' as const, packId };
   }
   return { kind: 'unavailable' as const };
+}
+
+export function canRemoveInstalledBackgroundMapPack() {
+  return typeof nativePackStart()?.removeStoredPack === 'function';
+}
+
+export async function removeInstalledBackgroundMapPack(packId: string) {
+  const module = nativePackStart();
+  const remove = module?.removeStoredPack;
+  if (typeof remove !== 'function' || !backgroundMapUuid.test(packId))
+    return { kind: 'unavailable' as const };
+  const repository = await getBackgroundMapOperationRepository();
+  return removeBoundBackgroundMapPack(
+    repository,
+    packId,
+    listNativePacks,
+    (style) => digestStringAsync(CryptoDigestAlgorithm.SHA256, style),
+    (id, style, metadata) => remove.call(module, id, style, metadata),
+  );
 }
 
 function nativePackPreparation(): PackPreparationModule | undefined {

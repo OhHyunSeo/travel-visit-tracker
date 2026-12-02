@@ -82,6 +82,20 @@ describe('saved background map operation', () => {
     expect(await repository.styleForPack(packId)).toEqual({ metadata, styleJson });
   });
 
+  it('clears only an exact SDK binding and leaves unrelated SQLite records intact', async () => {
+    db.exec("CREATE TABLE kept (label TEXT); INSERT INTO kept VALUES ('original')");
+    const styleJson = '{"version":8}';
+    expect(await repository.prepare(metadata, styleJson)).toBe(true);
+    expect(await repository.bindPack(metadata, packId)).toBe(true);
+    expect(await repository.clearRemovedPack(metadata, otherId, styleJson)).toBe(false);
+    expect(await repository.clearRemovedPack(metadata, packId, '{}')).toBe(false);
+    expect(await repository.clearRemovedPack({ ...metadata, operationId: otherId }, packId, styleJson)).toBe(false);
+    expect(await repository.current()).toEqual({ metadata, packId });
+    expect(await repository.clearRemovedPack(metadata, packId, styleJson)).toBe(true);
+    expect(await repository.current()).toBeNull();
+    expect(db.prepare('SELECT label FROM kept').get()).toEqual({ label: 'original' });
+  });
+
   it('validates the exact unbound record after reopen and skips missing, foreign and bound rows', async () => {
     const styleJson = '{"name":"여행"}';
     const requestScope: BackgroundMapRequestScope = {

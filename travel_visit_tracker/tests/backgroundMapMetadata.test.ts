@@ -8,6 +8,7 @@ import {
   recoverBackgroundMapStyle,
   recoverPreparedBackgroundMapDownload,
   registerPreparedBackgroundMapStyle,
+  removeBoundBackgroundMapPack,
   startBoundBackgroundMapPack,
 } from '../src/services/backgroundMapOperation';
 import {
@@ -453,6 +454,7 @@ describe('checking whether a prepared background map can start', () => {
       const store = {
         current: vi.fn().mockResolvedValue(operation),
         styleForPack: vi.fn().mockResolvedValue(saved),
+        clearRemovedPack: vi.fn().mockResolvedValue(true),
       };
       const listPacks = vi.fn().mockResolvedValue([pack]);
       const digestStyle = vi.fn(async (value: string) => sha256(Buffer.from(value)));
@@ -470,6 +472,46 @@ describe('checking whether a prepared background map can start', () => {
       const [nativeCall] = startNative.mock.invocationCallOrder;
       expect(listPacks.mock.invocationCallOrder.at(-1)).toBeLessThan(nativeCall);
       expect(store.styleForPack.mock.invocationCallOrder.at(-1)).toBeLessThan(nativeCall);
+    });
+
+    it('clears storage only after native confirms the selected pack is gone', async () => {
+      const { store, operation, saved, listPacks, digestStyle } = await boundFixture();
+      const removeNative = vi.fn().mockResolvedValue({ kind: 'removed', packId });
+      await expect(removeBoundBackgroundMapPack(store, packId, listPacks, digestStyle, removeNative))
+        .resolves.toEqual({ kind: 'removed', packId });
+      expect(removeNative).toHaveBeenCalledExactlyOnceWith(packId, saved.styleJson, JSON.stringify(operation.metadata));
+      expect(store.clearRemovedPack).toHaveBeenCalledExactlyOnceWith(operation.metadata, packId, saved.styleJson);
+    });
+
+    it('can finish removing the binding after an earlier native removal', async () => {
+      const { store, listPacks, digestStyle } = await boundFixture();
+      listPacks.mockResolvedValue([]);
+      const removeNative = vi.fn().mockResolvedValue({ kind: 'missing', packId });
+      store.clearRemovedPack.mockRejectedValueOnce(new Error('write interrupted'));
+      await expect(removeBoundBackgroundMapPack(store, packId, listPacks, digestStyle, removeNative))
+        .rejects.toThrow('write interrupted');
+      await expect(removeBoundBackgroundMapPack(store, packId, listPacks, digestStyle, removeNative))
+        .resolves.toEqual({ kind: 'removed', packId });
+    });
+
+    it('preserves the binding when selection or native acknowledgement is wrong', async () => {
+      const { store, listPacks, digestStyle } = await boundFixture();
+      const removeNative = vi.fn().mockResolvedValue({ kind: 'removed', packId: operationId });
+      await expect(removeBoundBackgroundMapPack(store, operationId, listPacks, digestStyle, removeNative))
+        .resolves.toEqual({ kind: 'conflict' });
+      expect(removeNative).not.toHaveBeenCalled();
+      await expect(removeBoundBackgroundMapPack(store, packId, listPacks, digestStyle, removeNative))
+        .resolves.toEqual({ kind: 'conflict' });
+      expect(store.clearRemovedPack).not.toHaveBeenCalled();
+    });
+
+    it('preserves the binding when an SDK removal needs a fresh storage list', async () => {
+      const { store, listPacks, digestStyle } = await boundFixture();
+      listPacks.mockResolvedValue([]);
+      const removeNative = vi.fn().mockResolvedValue({ kind: 'reload-required' });
+      await expect(removeBoundBackgroundMapPack(store, packId, listPacks, digestStyle, removeNative))
+        .resolves.toEqual({ kind: 'reload-required' });
+      expect(store.clearRemovedPack).not.toHaveBeenCalled();
     });
 
     it('does not inspect SDK packs for an empty or unbound operation', async () => {

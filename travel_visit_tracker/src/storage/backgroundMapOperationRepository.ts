@@ -104,4 +104,20 @@ export class BackgroundMapOperationRepository {
     );
     return result.changes === 1;
   }
+
+  async clearRemovedPack(
+    expected: BackgroundMapPackMetadata,
+    packId: string,
+    styleJson: string,
+  ): Promise<boolean> {
+    if (!backgroundMapUuid.test(packId)) return false;
+    const saved = JSON.stringify(readBackgroundMapPackMetadata(expected));
+    const result = await this.db.run(
+      'DELETE FROM background_map_operation WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?',
+      saved,
+      packId,
+      styleJson,
+    );
+    return result.changes === 1;
+  }
 }

@@ -4,10 +4,12 @@ import { createBackgroundMapPackMetadata } from '../src/domain/backgroundMapPack
 import { planBackgroundMap } from '../src/domain/backgroundMapPlan';
 import {
   canPrepareInstalledBackgroundMapPack,
+  canRemoveInstalledBackgroundMapPack,
   canStartInstalledBackgroundMapPack,
   canStopInstalledBackgroundMapPack,
   prepareInstalledBackgroundMapPack,
   recoverInstalledBackgroundMapOperation,
+  removeInstalledBackgroundMapPack,
   startInstalledBackgroundMapPack,
   stopInstalledBackgroundMapPack,
 } from '../src/services/backgroundMapRecovery.native';
@@ -22,6 +24,7 @@ const native = vi.hoisted(() => ({
           startPreparedPack?: ReturnType<typeof vi.fn>;
           stopPreparedPack?: ReturnType<typeof vi.fn>;
           storageFullForPack?: ReturnType<typeof vi.fn>;
+          removeStoredPack?: ReturnType<typeof vi.fn>;
         }
       | undefined,
   },
@@ -33,12 +36,14 @@ const native = vi.hoisted(() => ({
   startPreparedPack: vi.fn(),
   stopPreparedPack: vi.fn(),
   storageFullForPack: vi.fn(),
+  removeStoredPack: vi.fn(),
   digestStyle: vi.fn(),
   openRepository: vi.fn(),
   current: vi.fn(),
   preparedDownloadRecord: vi.fn(),
   styleForPack: vi.fn(),
   bindPack: vi.fn(),
+  clearRemovedPack: vi.fn(),
 }));
 vi.mock('react-native', () => ({
   Platform: native.platform,
@@ -81,6 +86,7 @@ beforeEach(() => {
     startPreparedPack: native.startPreparedPack,
     stopPreparedPack: native.stopPreparedPack,
     storageFullForPack: native.storageFullForPack,
+    removeStoredPack: native.removeStoredPack,
   };
   native.canStartPreparedPack.mockReturnValue(false);
   native.openRepository.mockResolvedValue({
@@ -88,11 +94,30 @@ beforeEach(() => {
     bindPack: native.bindPack,
     preparedDownloadRecord: native.preparedDownloadRecord,
     styleForPack: native.styleForPack,
+    clearRemovedPack: native.clearRemovedPack,
   });
   native.current.mockResolvedValue({ metadata, packId: null });
   native.bindPack.mockResolvedValue(true);
   native.get.mockReturnValue({ getPacks: native.getPacks, getPackStatus: native.getPackStatus });
   native.getPackStatus.mockResolvedValue(complete);
+});
+
+it('removes the selected pack only through the capable iOS bridge', async () => {
+  expect(canRemoveInstalledBackgroundMapPack()).toBe(false);
+  await expect(removeInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'unavailable' });
+  expect(native.removeStoredPack).not.toHaveBeenCalled();
+  const styleJson = '{"version":8}';
+  native.canStartPreparedPack.mockReturnValue(true);
+  native.current.mockResolvedValue({ metadata, packId: id });
+  native.styleForPack.mockResolvedValue({ metadata, styleJson });
+  native.getPacks.mockResolvedValue([pack]);
+  native.digestStyle.mockResolvedValue(metadata.localStyleSha256);
+  native.removeStoredPack.mockResolvedValue({ kind: 'removed', packId: id });
+  native.clearRemovedPack.mockResolvedValue(true);
+  expect(canRemoveInstalledBackgroundMapPack()).toBe(true);
+  await expect(removeInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'removed', packId: id });
+  expect(native.removeStoredPack).toHaveBeenCalledExactlyOnceWith(id, styleJson, JSON.stringify(metadata));
+  expect(native.clearRemovedPack).toHaveBeenCalledExactlyOnceWith(metadata, id, styleJson);
 });
 
 describe('explicit start of an installed background map pack', () => {

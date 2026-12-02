@@ -39,6 +39,8 @@ public final class TripPaintingMapProvisioning: NSObject {
 
   // The SDK invokes its addition callback on main, after publishing the pack in storage.packs.
   @MainActor private static var preparing = false
+  @MainActor private static var removing = false
+  @MainActor private static var removalNeedsFreshList = false
 
   @objc(prepareInactivePack:metadataJSON:completion:)
   public static func prepareInactivePack(_ styleJSON: String, metadataJSON: String,
@@ -102,6 +104,18 @@ public final class TripPaintingMapProvisioning: NSObject {
     }
   }
 
+  @objc(removeStoredPack:styleJSON:metadataJSON:completion:)
+  public static func removeStoredPack(_ packId: String, styleJSON: String, metadataJSON: String,
+                                      completion: @escaping @Sendable ([String: String]) -> Void) {
+    DispatchQueue.main.async {
+      #if TP_MAP_TRANSPORT_FIXTURE
+      removeFixturePack(packId: packId, styleJSON: styleJSON, metadataJSON: metadataJSON, completion: completion)
+      #else
+      completion(["kind": "unavailable"])
+      #endif
+    }
+  }
+
   #if TP_MAP_TRANSPORT_FIXTURE
   private struct FixtureConfiguration: Sendable {
     let destination: TripPaintingMapHTTPExchange.Destination
@@ -160,8 +174,8 @@ public final class TripPaintingMapProvisioning: NSObject {
 
   @MainActor private static func startFixture(packId: String, styleJSON: String, metadataJSON: String,
                                               completion: @escaping ResultHandler) {
-    guard !preparing, fixtureLease == nil else { return completion(["kind": "busy"]) }
-    guard let configuration = fixtureConfiguration.current, isCanonicalPackId(packId),
+    guard !preparing, !removing, fixtureLease == nil else { return completion(["kind": "busy"]) }
+    guard !removalNeedsFreshList, let configuration = fixtureConfiguration.current, isCanonicalPackId(packId),
           TripPaintingMapBootstrap.isCacheOnly(),
           let route = TripPaintingMapOperationRoute(styleJSON: styleJSON, metadataJSON: metadataJSON),
           let packs = MLNOfflineStorage.shared.packs
@@ -265,6 +279,51 @@ public final class TripPaintingMapProvisioning: NSObject {
     }
   }
 
+  @MainActor private static func removeFixturePack(packId: String, styleJSON: String, metadataJSON: String,
+                                                   completion: @escaping ResultHandler) {
+    guard !preparing, !removing, fixtureLease == nil else { return completion(["kind": "busy"]) }
+    guard !removalNeedsFreshList else { return completion(["kind": "reload-required"]) }
+    let unavailable = ["kind": "unavailable"]
+    guard fixtureConfiguration.current != nil, isCanonicalPackId(packId),
+          TripPaintingMapBootstrap.isCacheOnly(),
+          let route = TripPaintingMapOperationRoute(styleJSON: styleJSON, metadataJSON: metadataJSON)
+    else { return completion(unavailable) }
+    let storage = MLNOfflineStorage.shared
+    guard let packs = storage.packs else { return completion(unavailable) }
+    let pack: MLNOfflinePack
+    switch storedMatch(packs, route: route, metadataJSON: metadataJSON, boundId: packId, permitsLegacy: true) {
+    case .exact(let stored, _, _): pack = stored
+    case .missing:
+      if fixtureStorageFullPackId == packId { fixtureStorageFullPackId = nil }
+      return completion(["kind": "missing", "packId": packId])
+    case .conflict: return completion(["kind": "conflict"])
+    case .unavailable: return completion(unavailable)
+    }
+    if pack.state == .active { return completion(["kind": "busy"]) }
+    guard pack.state == .inactive || pack.state == .complete else { return completion(unavailable) }
+
+    removing = true
+    storage.removePack(pack) { error in
+      let removed = error == nil
+      MainActor.assumeIsolated {
+        removing = false
+        // MapLibre removes the pack from its in-memory list before its database reports success.
+        // After an error, an empty list cannot acknowledge deletion until the SDK reopens its database.
+        guard removed else {
+          removalNeedsFreshList = true
+          return completion(["kind": "reload-required"])
+        }
+        // The SDK invalidates the old pack immediately; only inspect its fresh list.
+        guard let current = MLNOfflineStorage.shared.packs,
+              case .missing = storedMatch(current, route: route, metadataJSON: metadataJSON,
+                                          boundId: packId, permitsLegacy: true)
+        else { return completion(unavailable) }
+        if fixtureStorageFullPackId == packId { fixtureStorageFullPackId = nil }
+        completion(["kind": "removed", "packId": packId])
+      }
+    }
+  }
+
   private static func isDirectory(_ path: URL) -> Bool {
     var info = stat()
     return lstat(path.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
@@ -299,7 +358,8 @@ public final class TripPaintingMapProvisioning: NSObject {
 
   @MainActor private static func prepare(styleJSON: String, metadataJSON: String,
                                          completion: @escaping ResultHandler) {
-    guard !preparing else { return completion(["kind": "busy"]) }
+    guard !preparing, !removing else { return completion(["kind": "busy"]) }
+    guard !removalNeedsFreshList else { return completion(["kind": "unavailable"]) }
     guard TripPaintingMapBootstrap.isCacheOnly(),
           let route = TripPaintingMapOperationRoute(styleJSON: styleJSON, metadataJSON: metadataJSON)
     else { return completion(["kind": "unavailable"]) }

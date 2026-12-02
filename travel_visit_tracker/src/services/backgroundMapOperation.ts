@@ -61,7 +61,7 @@ type PreparedDownloadStore = Pick<BackgroundMapOperationRepository, 'preparedDow
 type SavedPreparationStore = PreparedDownloadStore & Pick<BackgroundMapOperationRepository, 'current'>;
 const preparingPacks = new WeakSet<SavedPreparationStore>();
 type BoundPackStore = Pick<BackgroundMapOperationRepository, 'current' | 'styleForPack'>;
-const startingPacks = new WeakSet<BoundPackStore>();
+const changingBoundPacks = new WeakSet<BoundPackStore>();
 
 function localBackgroundMapStyleAddress(metadata: BackgroundMapPackMetadata): string {
   const { operationId, localStyleSha256 } = metadata;
@@ -239,6 +239,45 @@ export type BackgroundMapBoundStartResult =
   | { kind: 'started' | 'missing-pack' | 'storage-full'; packId: string }
   | { kind: 'busy' | 'conflict' | 'unavailable' };
 
+async function verifyBoundPack(
+  store: BoundPackStore,
+  listPacks: () => Promise<readonly Pack[]>,
+  digestStyle: (style: string) => Promise<string>,
+  expectedPackId?: string,
+) {
+  const current = await store.current();
+  const packId = current?.packId;
+  if (!current || !packId || !backgroundMapUuid.test(packId)) return { kind: 'unavailable' as const };
+  if (expectedPackId !== undefined && expectedPackId !== packId) return { kind: 'conflict' as const };
+  const saved = await store.styleForPack(packId);
+  if (!saved) return { kind: 'unavailable' as const };
+
+  const metadataJSON = JSON.stringify(current.metadata);
+  if (
+    JSON.stringify(saved.metadata) !== metadataJSON ||
+    (await digestStyle(saved.styleJson)) !== current.metadata.localStyleSha256
+  )
+    return { kind: 'conflict' as const };
+
+  const match = findBackgroundMapPack(await listPacks(), current.metadata, packId);
+  const latestStyle = await store.styleForPack(packId);
+  if (
+    latestStyle?.styleJson !== saved.styleJson ||
+    JSON.stringify(latestStyle.metadata) !== metadataJSON ||
+    !sameBackgroundMapOperation(current, await store.current()) ||
+    match.kind === 'conflict'
+  )
+    return { kind: 'conflict' as const };
+  return {
+    kind: 'verified' as const,
+    missing: match.kind === 'missing',
+    packId,
+    metadata: current.metadata,
+    metadataJSON,
+    styleJson: saved.styleJson,
+  };
+}
+
 /** Recheck a durable pack binding before an explicit start. The native gate decides whether to resume. */
 export async function startBoundBackgroundMapPack(
   store: BoundPackStore,
@@ -246,34 +285,15 @@ export async function startBoundBackgroundMapPack(
   digestStyle: (style: string) => Promise<string>,
   startNative: (packId: string, styleJSON: string, metadataJSON: string) => Promise<unknown>,
 ): Promise<BackgroundMapBoundStartResult> {
-  if (startingPacks.has(store)) return { kind: 'busy' };
-  startingPacks.add(store);
+  if (changingBoundPacks.has(store)) return { kind: 'busy' };
+  changingBoundPacks.add(store);
   try {
-    const current = await store.current();
-    const packId = current?.packId;
-    if (!current || !packId || !backgroundMapUuid.test(packId)) return { kind: 'unavailable' };
-    const saved = await store.styleForPack(packId);
-    if (!saved) return { kind: 'unavailable' };
+    const checked = await verifyBoundPack(store, listPacks, digestStyle);
+    if (checked.kind !== 'verified') return checked;
+    const { packId, styleJson, metadataJSON } = checked;
+    if (checked.missing) return { kind: 'missing-pack', packId };
 
-    const metadataJSON = JSON.stringify(current.metadata);
-    if (
-      JSON.stringify(saved.metadata) !== metadataJSON ||
-      (await digestStyle(saved.styleJson)) !== current.metadata.localStyleSha256
-    )
-      return { kind: 'conflict' };
-
-    const match = findBackgroundMapPack(await listPacks(), current.metadata, packId);
-    const latestStyle = await store.styleForPack(packId);
-    if (
-      latestStyle?.styleJson !== saved.styleJson ||
-      JSON.stringify(latestStyle.metadata) !== metadataJSON ||
-      !sameBackgroundMapOperation(current, await store.current())
-    )
-      return { kind: 'conflict' };
-    if (match.kind === 'conflict') return match;
-    if (match.kind === 'missing') return { kind: 'missing-pack', packId };
-
-    const raw = await startNative(packId, saved.styleJson, metadataJSON);
+    const raw = await startNative(packId, styleJson, metadataJSON);
     if (!raw || typeof raw !== 'object') return { kind: 'conflict' };
     const result = raw as Record<string, unknown>;
     const kind = result.kind;
@@ -282,7 +302,36 @@ export async function startBoundBackgroundMapPack(
       ? { kind, packId }
       : { kind: 'conflict' };
   } finally {
-    startingPacks.delete(store);
+    changingBoundPacks.delete(store);
+  }
+}
+
+/** Clear only the explicitly selected binding once native confirms that its pack is gone. */
+export async function removeBoundBackgroundMapPack(
+  store: BoundPackStore & Pick<BackgroundMapOperationRepository, 'clearRemovedPack'>,
+  packId: string,
+  listPacks: () => Promise<readonly Pack[]>,
+  digestStyle: (style: string) => Promise<string>,
+  removeNative: (packId: string, styleJSON: string, metadataJSON: string) => Promise<unknown>,
+) {
+  if (changingBoundPacks.has(store)) return { kind: 'busy' as const };
+  changingBoundPacks.add(store);
+  try {
+    const checked = await verifyBoundPack(store, listPacks, digestStyle, packId);
+    if (checked.kind !== 'verified') return checked;
+
+    const raw = await removeNative(packId, checked.styleJson, checked.metadataJSON);
+    if (!raw || typeof raw !== 'object' || !('kind' in raw)) return { kind: 'conflict' as const };
+    const { kind } = raw;
+    if (kind === 'reload-required') return { kind };
+    if (kind === 'busy' || kind === 'conflict' || kind === 'unavailable') return { kind };
+    if ((kind !== 'removed' && kind !== 'missing') || !('packId' in raw) || raw.packId !== packId)
+      return { kind: 'conflict' as const };
+    return (await store.clearRemovedPack(checked.metadata, packId, checked.styleJson))
+      ? { kind: 'removed' as const, packId }
+      : { kind: 'conflict' as const };
+  } finally {
+    changingBoundPacks.delete(store);
   }
 }
 
