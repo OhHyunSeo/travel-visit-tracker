@@ -5,7 +5,7 @@ import Foundation
 /// A cancellation can change an active result until the connection settles on that queue.
 final class TripPaintingMapRequestQueue: @unchecked Sendable {
   enum Failure: Error, Equatable {
-    case outsideScope, invalidReservation, queueFull, exhausted, unavailable, cancelled, closed
+    case outsideScope, invalidReservation, queueFull, exhausted, storageFull, unavailable, cancelled, closed
   }
 
   private static let maximumPending = 64
@@ -32,6 +32,7 @@ final class TripPaintingMapRequestQueue: @unchecked Sendable {
   let scope: TripPaintingMapRequestScope
   let queue: DispatchQueue
   private let timeout: TimeInterval
+  private let onStorageFull: (@Sendable () -> Void)?
   private var pending: [Pending] = []
   private var active: [UUID: Active] = [:]
   private var closed = false
@@ -54,13 +55,14 @@ final class TripPaintingMapRequestQueue: @unchecked Sendable {
   }
 
   init?(budget: TripPaintingMapRequestBudget, destination: TripPaintingMapHTTPExchange.Destination,
-        queue: DispatchQueue, timeout: TimeInterval) {
+        queue: DispatchQueue, timeout: TimeInterval, onStorageFull: (@Sendable () -> Void)? = nil) {
     guard (0.05...30).contains(timeout) else { return nil }
     self.budget = budget
     self.destination = destination
     self.scope = budget.scope
     self.queue = queue
     self.timeout = timeout
+    self.onStorageFull = onStorageFull
   }
 
   @discardableResult
@@ -155,6 +157,10 @@ final class TripPaintingMapRequestQueue: @unchecked Sendable {
     case .outsideScope: deliver(.failure(.outsideScope), to: work)
     case .invalidReservation: deliver(.failure(.invalidReservation), to: work)
     case .exhausted: deliver(.failure(.exhausted), to: work)
+    case .storageFull:
+      deliver(.failure(.storageFull), to: work)
+      close()
+      onStorageFull?()
     case .unavailable, .busy: deliver(.failure(.unavailable), to: work)
     }
   }

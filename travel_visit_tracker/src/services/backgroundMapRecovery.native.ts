@@ -20,6 +20,7 @@ type PackPreparationModule = {
 type PackStartModule = {
   startPreparedPack(packId: string, styleJSON: string, metadataJSON: string): Promise<unknown>;
   stopPreparedPack?(packId: string): Promise<unknown>;
+  storageFullForPack?(packId: string): Promise<unknown>;
 };
 
 function nativePackStart(): PackStartModule | undefined {
@@ -133,8 +134,18 @@ export async function recoverInstalledBackgroundMapOperation() {
   )
     throw new Error('Invalid native background map status');
   const progress = { completedResourceCount, requiredResourceCount: required, completedTileCount };
-  if (state === 'inactive' || state === 'active')
-    return { kind: 'incomplete' as const, packId, downloading: state === 'active', ...progress };
+  if (state === 'inactive' || state === 'active') {
+    const module = nativePackStart();
+    const storageFull = typeof module?.storageFullForPack === 'function' &&
+      (await module.storageFullForPack(packId)) === true;
+    return {
+      kind: 'incomplete' as const,
+      packId,
+      downloading: state === 'active',
+      ...progress,
+      ...(storageFull ? { storageFull: true as const } : {}),
+    };
+  }
   if (
     state !== 'complete' ||
     required === null ||

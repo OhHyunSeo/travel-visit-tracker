@@ -25,8 +25,10 @@ struct MapRequestBudgetProbe {
     let events: [String]
   }
 
-  static func run(_ data: Data, in directory: URL, hold: Bool, publish: Bool, limitDatabasePages: Bool) throws {
+  static func run(_ data: Data, in directory: URL, hold: Bool, publish: Bool,
+                  limitDatabasePages: Bool, limitReservation: Bool) throws {
     if limitDatabasePages { TripPaintingMapRequestBudget.limitNextNewLedgerToOnePageForFixture() }
+    if limitReservation { TripPaintingMapRequestBudget.limitNextReservationForFixture() }
     let script = try JSONDecoder().decode(Script.self, from: data)
     let scope = TripPaintingMapRequestScope.validatePrepared(script.scope, styleJSON: script.style, metadataJSON: script.metadata)
     let budget: TripPaintingMapRequestBudget?
@@ -90,6 +92,7 @@ struct MapRequestBudgetProbe {
     case .invalidReservation: return "invalid reservation"
     case .busy: return "busy"
     case .exhausted: return "exhausted"
+    case .storageFull: return "storage full"
     case .unavailable: return "unavailable"
     }
   }

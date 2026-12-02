@@ -99,4 +99,17 @@ RCT_REMAP_METHOD(stopPreparedPack,
   }];
 }
 
+RCT_REMAP_METHOD(storageFullForPack,
+                 storageFullForPack:(NSString *)packId
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject) {
+  if (!packId) {
+    resolve(@NO);
+    return;
+  }
+  [TripPaintingMapProvisioning storageFullForPack:packId completion:^(BOOL storageFull) {
+    resolve(@(storageFull));
+  }];
+}
+
 @end

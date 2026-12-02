@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { Text, View } from 'react-native';
 import {
@@ -48,6 +48,8 @@ export function backgroundMapStatusMessage(status: MapStatus): string {
     case 'conflict':
       return '저장 기록과 지도 정보가 일치하지 않습니다.';
     case 'incomplete':
+      if (status.storageFull)
+        return '저장 공간이 부족해 다운로드를 중지했습니다. 공간을 확보한 뒤 이어받을 수 있습니다.';
       return status.downloading
         ? '배경 지도를 저장하고 있습니다.'
         : '배경 지도 저장이 아직 완료되지 않았습니다.';
@@ -60,7 +62,7 @@ export function backgroundMapStatusMessage(status: MapStatus): string {
 
 const checkTimeoutMs = 10_000;
 
-export function checkBackgroundMapStatus(update: (status: MapStatus) => void) {
+export function checkBackgroundMapStatus(update: (status: MapStatus) => void, showChecking = true) {
   let accepting = true;
   const stop = () => {
     accepting = false;
@@ -72,7 +74,7 @@ export function checkBackgroundMapStatus(update: (status: MapStatus) => void) {
     update(status);
   };
   const timeout = setTimeout(() => finish({ kind: 'error' }), checkTimeoutMs);
-  update({ kind: 'checking' });
+  if (showChecking) update({ kind: 'checking' });
   void recoverInstalledBackgroundMapOperation().then(finish, () => finish({ kind: 'error' }));
   return stop;
 }
@@ -84,10 +86,19 @@ export function BackgroundMapStatus() {
   const stopCheck = useRef<(() => void) | null>(null);
   const focused = useRef(false);
   const pendingAction = useRef<PackAction['kind'] | null>(null);
-  const refresh = useCallback(() => {
+  const refresh = useCallback((showChecking = true) => {
     stopCheck.current?.();
-    stopCheck.current = checkBackgroundMapStatus(setStatus);
+    stopCheck.current = checkBackgroundMapStatus(setStatus, showChecking);
   }, []);
+
+  useEffect(() => {
+    if (status.kind !== 'incomplete' || !status.downloading || working !== null ||
+        !canStopInstalledBackgroundMapPack()) return;
+    const timer = setTimeout(() => {
+      if (focused.current && !pendingAction.current) refresh(false);
+    }, 2_000);
+    return () => clearTimeout(timer);
+  }, [status, working, refresh]);
 
   const runPackAction = useCallback(
     async (action: PackAction) => {
@@ -153,7 +164,7 @@ export function BackgroundMapStatus() {
       >
         {backgroundMapStatusMessage(status)}
       </Text>
-      {notice && (
+      {notice && !(status.kind === 'incomplete' && status.storageFull) && (
         <Text style={styles.body} accessibilityLiveRegion="polite">
           {notice}
         </Text>
@@ -193,7 +204,7 @@ export function BackgroundMapStatus() {
         title="저장 상태 다시 확인"
         secondary
         disabled={status.kind === 'checking' || working !== null}
-        onPress={refresh}
+        onPress={() => refresh()}
       />
     </View>
   );

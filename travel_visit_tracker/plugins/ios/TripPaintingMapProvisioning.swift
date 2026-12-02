@@ -91,6 +91,17 @@ public final class TripPaintingMapProvisioning: NSObject {
     }
   }
 
+  @objc(storageFullForPack:completion:)
+  public static func storageFullForPack(_ packId: String, completion: @escaping @Sendable (Bool) -> Void) {
+    DispatchQueue.main.async {
+      #if TP_MAP_TRANSPORT_FIXTURE
+      completion(fixtureStorageFullPackId == packId)
+      #else
+      completion(false)
+      #endif
+    }
+  }
+
   #if TP_MAP_TRANSPORT_FIXTURE
   private struct FixtureConfiguration: Sendable {
     let destination: TripPaintingMapHTTPExchange.Destination
@@ -117,14 +128,15 @@ public final class TripPaintingMapProvisioning: NSObject {
   @MainActor private final class FixtureLease {
     enum Phase: Equatable { case registering, running, retiring }
 
-    let token = UUID()
+    let token: UUID
     let packId: String
     let pack: MLNOfflinePack
     let adapter: TripPaintingMapQueuedResource
     var phase: Phase = .registering
     var observations: [any NSObjectProtocol] = []
 
-    init(packId: String, pack: MLNOfflinePack, adapter: TripPaintingMapQueuedResource) {
+    init(token: UUID, packId: String, pack: MLNOfflinePack, adapter: TripPaintingMapQueuedResource) {
+      self.token = token
       self.packId = packId
       self.pack = pack
       self.adapter = adapter
@@ -133,6 +145,7 @@ public final class TripPaintingMapProvisioning: NSObject {
 
   private static let fixtureConfiguration = FixtureConfigurationStore()
   @MainActor private static var fixtureLease: FixtureLease?
+  @MainActor private static var fixtureStorageFullPackId: String?
 
   /// Installed only by the isolated native fixture, before its first explicit action.
   @MainActor static func configureFixtureStart(port: UInt16, ledgerRoot: URL,
@@ -172,12 +185,19 @@ public final class TripPaintingMapProvisioning: NSObject {
       return completion(["kind": "unavailable"])
     }
     let queue = DispatchQueue(label: "TripPaintingMapFixtureDownload")
+    let token = UUID()
     guard let requests = TripPaintingMapRequestQueue(budget: budget,
                                                      destination: configuration.destination,
-                                                     queue: queue, timeout: 30)
+                                                     queue: queue, timeout: 30, onStorageFull: {
+      DispatchQueue.main.async {
+        guard let lease = fixtureLease, lease.token == token, lease.phase == .running else { return }
+        fixtureStorageFullPackId = lease.packId
+        retireFixture(lease)
+      }
+    })
     else { return completion(["kind": "unavailable"]) }
     let adapter = TripPaintingMapQueuedResource(route: route, requests: requests, queue: queue, maximumBodyBytes: 4096)
-    let lease = FixtureLease(packId: packId, pack: pack, adapter: adapter)
+    let lease = FixtureLease(token: token, packId: packId, pack: pack, adapter: adapter)
     fixtureLease = lease
     queue.async {
       let registered = OfflineMapRequestGuard.policy.registerActiveOperation(adapter) == route.styleURL
@@ -202,6 +222,7 @@ public final class TripPaintingMapProvisioning: NSObject {
     }
 
     lease.phase = .running
+    if fixtureStorageFullPackId == lease.packId { fixtureStorageFullPackId = nil }
     let center = NotificationCenter.default
     lease.observations = [
       center.addObserver(forName: .MLNOfflinePackProgressChanged, object: pack, queue: .main) { [weak lease] _ in

@@ -268,6 +268,8 @@ class MapRequestScopeTests(unittest.TestCase):
             command.append("--publish")
         if storage_fault == "sqlite-full":
             command.append("--limit-database-pages")
+        if storage_fault == "reservation-full":
+            command.append("--limit-reservation")
 
         def limit_child_size():
             _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
@@ -392,6 +394,21 @@ class MapRequestScopeTests(unittest.TestCase):
                              {"opened": False, "events": ["unavailable"]})
             self.assertEqual(list(directory.iterdir()), [unrelated])
             self.assertEqual(unrelated.read_bytes(), b"keep this")
+
+    def test_sqlite_full_during_reservation_keeps_existing_charges_for_a_new_attempt(self):
+        request = {"action": "reserve", "address": self.vector_tile(), "bytes": 10}
+        operation = json.loads(self.cases[0]["scope"])["operationId"]
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(self.budget_events(temp, [request], publish=True),
+                             {"opened": True, "events": ["vectorTile:10"]})
+            self.assertEqual(self.budget_events(temp, [request, request], publish=True, storage_fault="reservation-full"),
+                             {"opened": True, "events": ["storage full", "unavailable"]})
+            with sqlite3.connect(Path(temp) / operation / "request-budget-v1.sqlite") as database:
+                self.assertEqual(database.execute("SELECT tile_attempts,reserved_bytes FROM request_budget").fetchone(),
+                                 (1, 10))
+                self.assertEqual(database.execute("SELECT type FROM sqlite_master ORDER BY name").fetchall(), [("table",)])
+            self.assertEqual(self.budget_events(temp, [request], publish=True),
+                             {"opened": True, "events": ["vectorTile:10"]})
 
 
 if __name__ == "__main__":

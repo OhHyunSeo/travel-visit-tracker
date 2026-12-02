@@ -63,7 +63,7 @@ struct BudgetTransportProbe {
       case .outsideScope: return "outside scope"
       case .busy: return "busy"
       case .exhausted: return "exhausted"
-      case .invalidReservation, .unavailable: return "unavailable"
+      case .invalidReservation, .storageFull, .unavailable: return "unavailable"
       case .reserved(let permit):
         let url = URL(string: "http://127.0.0.1:\(port)/resource/budget/\(number)")!
         let exchange = TPHTTPExchange(url: url, queue: queue, timeout: 8) { [weak self] response, body, error in

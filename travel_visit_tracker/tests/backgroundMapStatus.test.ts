@@ -37,6 +37,20 @@ describe('background map settings status', () => {
     expect(backgroundMapStatusMessage(complete)).toBe('배경 지도 저장이 완료됐습니다.');
   });
 
+  it('shows the storage reason without marking the incomplete pack as completed', () => {
+    expect(backgroundMapStatusMessage({
+      ...progress, kind: 'incomplete', downloading: false, storageFull: true,
+    })).toBe('저장 공간이 부족해 다운로드를 중지했습니다. 공간을 확보한 뒤 이어받을 수 있습니다.');
+  });
+
+  it('can check for changes while leaving the current download visible', async () => {
+    recover.mockResolvedValue(complete);
+    const update = vi.fn();
+    checkBackgroundMapStatus(update, false);
+    await Promise.resolve();
+    expect(update.mock.calls).toEqual([[complete]]);
+  });
+
   it('displays a failure if checking stalls and ignores its late completion', async () => {
     vi.useFakeTimers();
     const answer = Promise.withResolvers<typeof complete>();

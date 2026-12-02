@@ -113,7 +113,7 @@ enum NativeMapHTTPExchangeProbe {
       case .outsideScope: return "outside scope"
       case .busy: return "busy"
       case .exhausted: return "exhausted"
-      case .invalidReservation, .unavailable: return "unavailable"
+      case .invalidReservation, .storageFull, .unavailable: return "unavailable"
       case .reserved(let permit):
         if number == 1 { firstPermit = permit }
         let exchange = TripPaintingMapHTTPExchange(budget: budget, permit: permit,

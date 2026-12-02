@@ -21,6 +21,7 @@ const native = vi.hoisted(() => ({
           canStartPreparedPack?: ReturnType<typeof vi.fn>;
           startPreparedPack?: ReturnType<typeof vi.fn>;
           stopPreparedPack?: ReturnType<typeof vi.fn>;
+          storageFullForPack?: ReturnType<typeof vi.fn>;
         }
       | undefined,
   },
@@ -31,6 +32,7 @@ const native = vi.hoisted(() => ({
   canStartPreparedPack: vi.fn(),
   startPreparedPack: vi.fn(),
   stopPreparedPack: vi.fn(),
+  storageFullForPack: vi.fn(),
   digestStyle: vi.fn(),
   openRepository: vi.fn(),
   current: vi.fn(),
@@ -78,6 +80,7 @@ beforeEach(() => {
     canStartPreparedPack: native.canStartPreparedPack,
     startPreparedPack: native.startPreparedPack,
     stopPreparedPack: native.stopPreparedPack,
+    storageFullForPack: native.storageFullForPack,
   };
   native.canStartPreparedPack.mockReturnValue(false);
   native.openRepository.mockResolvedValue({
@@ -259,6 +262,20 @@ describe('installed background map recovery', () => {
       kind: 'incomplete',
       downloading: true,
     });
+  });
+
+  it('keeps the same incomplete pack and reports a storage failure only on the capable iOS path', async () => {
+    native.getPacks.mockResolvedValue([pack]);
+    native.getPackStatus.mockResolvedValue({ ...complete, state: 'inactive' });
+    native.canStartPreparedPack.mockReturnValue(true);
+    native.storageFullForPack.mockResolvedValue(true);
+    await expect(recoverInstalledBackgroundMapOperation()).resolves.toMatchObject({
+      kind: 'incomplete', packId: id, downloading: false, storageFull: true, completedTileCount: 1,
+    });
+    expect(native.storageFullForPack).toHaveBeenCalledExactlyOnceWith(id);
+    native.platform.OS = 'android';
+    await expect(recoverInstalledBackgroundMapOperation()).resolves.not.toHaveProperty('storageFull');
+    expect(native.storageFullForPack).toHaveBeenCalledTimes(1);
   });
 
   it('reports disappearance during recovery without changing to an unbound operation', async () => {

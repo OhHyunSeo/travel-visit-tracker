@@ -33,7 +33,7 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
 
   enum Decision {
     case reserved(Permit)
-    case outsideScope, invalidReservation, busy, exhausted, unavailable
+    case outsideScope, invalidReservation, busy, exhausted, storageFull, unavailable
   }
 
   private struct Charges {
@@ -42,6 +42,7 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
   }
 
   private enum Activity { case reserved, dispatched }
+  private enum ReservationWrite { case recorded, storageFull, unavailable }
 
   let scope: TripPaintingMapRequestScope
   private let identity: String
@@ -51,23 +52,27 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
   private var charges: Charges?
 
   #if TP_MAP_TRANSPORT_FIXTURE
-  private final class FixtureCreationLimit: @unchecked Sendable {
+  private enum FixtureWrite { case creation, reservation }
+
+  private final class FixtureWriteLimit: @unchecked Sendable {
     private let lock = NSLock()
-    private var armed = false
+    private var armed: FixtureWrite?
 
-    func arm() { lock.withLock { armed = true } }
+    func arm(_ write: FixtureWrite) { lock.withLock { armed = write } }
 
-    func consume() -> Bool {
+    func consume(_ write: FixtureWrite) -> Bool {
       lock.withLock {
-        defer { armed = false }
-        return armed
+        guard armed == write else { return false }
+        armed = nil
+        return true
       }
     }
   }
 
-  private static let fixtureCreationLimit = FixtureCreationLimit()
+  private static let fixtureWriteLimit = FixtureWriteLimit()
 
-  static func limitNextNewLedgerToOnePageForFixture() { fixtureCreationLimit.arm() }
+  static func limitNextNewLedgerToOnePageForFixture() { fixtureWriteLimit.arm(.creation) }
+  static func limitNextReservationForFixture() { fixtureWriteLimit.arm(.reservation) }
   #endif
 
   convenience init?(scope: TripPaintingMapRequestScope, directory: URL, opening: Opening) {
@@ -147,10 +152,11 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
     else { return .exhausted }
 
     let next = Charges(tileAttempts: tileAttempts, reservedBytes: previous.reservedBytes + maximumBodyBytes)
-    guard database.record(next, replacing: previous, identity: identity) else {
+    let write = database.record(next, replacing: previous, identity: identity)
+    guard write == .recorded else {
       // A failed ledger write can leave the charge uncertain. Refuse every later exchange in this instance.
       charges = nil
-      return .unavailable
+      return write == .storageFull ? .storageFull : .unavailable
     }
     charges = next
     let permit = Permit(id: UUID(), url: url, maximumBodyBytes: maximumBodyBytes, kind: kind)
@@ -241,7 +247,7 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
 
     func prepare(_ identity: String) throws {
       #if TP_MAP_TRANSPORT_FIXTURE
-      if fixtureCreationLimit.consume() {
+      if fixtureWriteLimit.consume(.creation) {
         let limit = sqlite3_exec(db, "PRAGMA max_page_count=1", nil, nil, nil)
         guard limit == SQLITE_OK else { throw OpeningFailure(sqliteError: limit) }
       }
@@ -277,16 +283,27 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
       return Charges(tileAttempts: tiles, reservedBytes: bytes)
     }
 
-    func record(_ next: Charges, replacing expected: Charges, identity: String) -> Bool {
-      execute("""
+    func record(_ next: Charges, replacing expected: Charges, identity: String) -> ReservationWrite {
+      #if TP_MAP_TRANSPORT_FIXTURE
+      if fixtureWriteLimit.consume(.reservation) {
+        // Force a real SQLITE_FULL during this update via connection-local temporary pages.
+        let configured = sqlite3_exec(db, """
+          CREATE TEMP TABLE fixture_pressure (bytes BLOB);
+          PRAGMA temp.max_page_count=2;
+          CREATE TEMP TRIGGER fixture_full AFTER UPDATE ON main.request_budget BEGIN
+            INSERT INTO fixture_pressure VALUES (zeroblob(32768));
+          END;
+          """, nil, nil, nil)
+        guard configured == SQLITE_OK else { return .unavailable }
+      }
+      #endif
+      let result = sqlite3_exec(db, """
         UPDATE request_budget SET tile_attempts=\(next.tileAttempts), reserved_bytes=\(next.reservedBytes)
         WHERE slot=1 AND scope_hash='\(identity)'
           AND tile_attempts=\(expected.tileAttempts) AND reserved_bytes=\(expected.reservedBytes)
-        """) && sqlite3_changes(db) == 1
-    }
-
-    private func execute(_ sql: String) -> Bool {
-      sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
+        """, nil, nil, nil)
+      if result == SQLITE_FULL { return .storageFull }
+      return result == SQLITE_OK && sqlite3_changes(db) == 1 ? .recorded : .unavailable
     }
   }
 }
