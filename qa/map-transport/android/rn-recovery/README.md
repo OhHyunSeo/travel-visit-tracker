@@ -99,6 +99,11 @@ normal acceptance logs. It also saves an Android-to-Mac clock sample. Use
 the combined timeline and its clock-sampling uncertainty. Generic app calls
 keep their original labels. Paths appear where emitted by the app or observed
 by the TLS server, so overlapping calls do not acquire inferred paths by order.
+The newest relay trace adds guest-side sequence numbers and monotonic times for
+read EOF, errors, and relay-initiated cleanup. `firstRelayReadEnd` reports the
+first observed read-side termination per connection and whether it preceded
+relay cleanup. The server's exchange-close markers describe the HTTP handler
+lifecycle. The host clock calibration is still approximate.
 
 `--rn-adjacent-tiles --rn-reopen --rn-product-tab --rn-source-bounds` selects
 the pinned boundary dataset's Yangyang fixture region. Its bounds cross tiles

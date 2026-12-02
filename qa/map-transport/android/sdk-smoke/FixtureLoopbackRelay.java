@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 public final class FixtureLoopbackRelay {
   static final int DIRECTION_LIMIT = 65_536;
   private static final boolean TRACE = "1".equals(System.getenv("TRIP_ANDROID_FIXTURE_TRACE"));
+  private static long traceSequence;
 
   public static void main(String[] args) throws IOException, InterruptedException {
     if ((args.length != 1 && !(args.length == 2 && ("--raster-tile".equals(args[1]) || "--multi-zoom".equals(args[1]))))
@@ -115,10 +116,15 @@ public final class FixtureLoopbackRelay {
       ExecutorCompletionService<Integer> transfers = new ExecutorCompletionService<>(workers);
       transfers.submit(() -> copy(client, upstream, connection, "client"));
       transfers.submit(() -> copy(upstream, client, connection, "upstream"));
-      return await(transfers, deadline) + await(transfers, deadline);
+      try {
+        return await(transfers, deadline) + await(transfers, deadline);
+      } finally {
+        trace(connection, "relay-close-upstream");
+      }
     } finally {
       try {
         // Closing both ends releases socket reads when a peer misses the deadline.
+        trace(connection, "relay-close-client");
         client.close();
       } finally {
         workers.shutdownNow();
@@ -132,19 +138,24 @@ public final class FixtureLoopbackRelay {
     OutputStream output = to.getOutputStream();
     byte[] buffer = new byte[4096];
     int forwarded = 0;
+    long lastWrite = 0;
     String operation = "read";
     try {
       while (true) {
         operation = "read";
         int read = input.read(buffer, 0, Math.min(buffer.length, DIRECTION_LIMIT - forwarded + 1));
         if (read == -1) {
+          trace(connection, direction + "-read-eof bytes=" + forwarded + " lastWriteNs=" + lastWrite);
           operation = "shutdown-output";
+          trace(connection, direction + "-shutdown-output-start");
           to.shutdownOutput();
+          trace(connection, direction + "-shutdown-output-done");
           return forwarded;
         }
         operation = "write";
         if (read > DIRECTION_LIMIT - forwarded) throw new IOException("Fixture relay byte limit exceeded");
         output.write(buffer, 0, read);
+        if (TRACE && connection != 0) lastWrite = System.nanoTime();
         if (forwarded == 0) trace(connection, direction + "-first-bytes");
         forwarded += read;
       }
@@ -158,14 +169,17 @@ public final class FixtureLoopbackRelay {
         return forwarded;
       }
       trace(connection, direction + "-" + operation + "-failed bytes=" + forwarded
-          + " type=" + error.getClass().getSimpleName() + " message=" + error.getMessage());
+          + " lastWriteNs=" + lastWrite + " type=" + error.getClass().getSimpleName() + " message=" + error.getMessage());
       throw error;
     }
   }
 
   private static void trace(int connection, String event) {
     if (TRACE && connection != 0) {
-      System.err.println("RELAY_TRACE epochMs=" + System.currentTimeMillis() + " connection=" + connection + " event=" + event);
+      synchronized (FixtureLoopbackRelay.class) {
+        System.err.println("RELAY_TRACE epochMs=" + System.currentTimeMillis() + " connection=" + connection
+            + " event=" + event + " seq=" + (++traceSequence) + " monoNs=" + System.nanoTime());
+      }
     }
   }
 

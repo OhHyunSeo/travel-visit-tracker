@@ -66,6 +66,7 @@ public final class FixtureStyleServer {
     HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", port), 1);
     server.setHttpsConfigurator(new HttpsConfigurator(tls));
     server.createContext("/", exchange -> {
+      String observedPath = "unknown";
       try {
         exchange.getResponseHeaders().set("Connection", "close");
         String path = exchange.getRequestURI().toASCIIString();
@@ -78,6 +79,7 @@ public final class FixtureStyleServer {
           exchange.sendResponseHeaders(404, -1);
           return;
         }
+        observedPath = path;
         trace("request", path);
         if (!"GET".equals(exchange.getRequestMethod())) {
           System.out.println("REJECTED_STYLE reason=method");
@@ -103,7 +105,9 @@ public final class FixtureStyleServer {
         System.out.println("SERVED_" + resource + " bytes=" + body.length);
         trace("response", path);
       } finally {
+        trace("exchange-close-start", observedPath);
         exchange.close();
+        trace("exchange-close-finish", observedPath);
       }
     });
     return server;

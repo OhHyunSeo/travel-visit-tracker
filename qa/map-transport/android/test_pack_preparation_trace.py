@@ -28,3 +28,20 @@ class PackPreparationTraceTests(unittest.TestCase):
         self.assertNotIn('path', app)
         self.assertEqual(server['path'], '/resource/tile/9_438_197')
         self.assertEqual(relay['connection'], 2)
+
+    def test_relay_close_order_uses_guest_sequence_without_guessing_from_clock(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/'trace-clock.json').write_text(json.dumps({
+                'hostBeforeUnixNs':100_000_000_000, 'hostAfterUnixNs':100_000_000_000,
+                'guestUnixSeconds':'100.000000000'}))
+            (root/'relay-connection-trace.log').write_text(
+                'RELAY_TRACE epochMs=100050 connection=1 event=upstream-read-failed bytes=0 seq=4 monoNs=104\n'
+                'RELAY_TRACE epochMs=100050 connection=1 event=relay-close-upstream seq=3 monoNs=103\n'
+                'RELAY_TRACE epochMs=100050 connection=1 event=client-read-failed bytes=527 lastWriteNs=99 seq=2 monoNs=102\n'
+                'RELAY_TRACE epochMs=100050 connection=2 event=relay-close-client seq=5 monoNs=105\n'
+                'RELAY_TRACE epochMs=100050 connection=2 event=client-read-failed bytes=0 seq=6 monoNs=106\n')
+            first, second = timeline(root)['firstRelayReadEnd']
+        self.assertEqual((first['event'], first['bytes'], first['lastWriteNs']), ('client-read-failed', 527, 99))
+        self.assertTrue(first['beforeRelayClose'])
+        self.assertFalse(second['beforeRelayClose'])
