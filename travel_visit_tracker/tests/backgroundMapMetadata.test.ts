@@ -562,8 +562,23 @@ describe('checking whether a prepared background map can start', () => {
       await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({ kind });
     });
 
-    it.each([null, { kind: 'started' }, { kind: 'started', packId: operationId }])(
-      'requires the exact bound ID from the native success response %j',
+    it('reports insufficient storage for the bound pack and allows the same pack to retry', async () => {
+      const { store, listPacks, digestStyle, startNative } = await boundFixture();
+      startNative
+        .mockResolvedValueOnce({ kind: 'storage-full', packId })
+        .mockResolvedValueOnce({ kind: 'started', packId });
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'storage-full', packId,
+      });
+      await expect(startBoundBackgroundMapPack(store, listPacks, digestStyle, startNative)).resolves.toEqual({
+        kind: 'started', packId,
+      });
+      expect(startNative.mock.calls[0]).toEqual(startNative.mock.calls[1]);
+    });
+
+    it.each([null, { kind: 'started' }, { kind: 'started', packId: operationId },
+      { kind: 'storage-full', packId: operationId }])(
+      'requires the exact bound ID from the native pack response %j',
       async (reply) => {
         const { store, listPacks, digestStyle, startNative } = await boundFixture();
         startNative.mockResolvedValue(reply);

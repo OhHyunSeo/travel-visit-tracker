@@ -108,6 +108,8 @@ export function BackgroundMapStatus() {
           setNotice('지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
         } else if (result.kind === 'started') {
           setNotice('배경 지도 다운로드를 시작했습니다.');
+        } else if (result.kind === 'storage-full') {
+          setNotice('지도 다운로드를 시작할 저장 공간이 부족합니다. 공간을 확보한 뒤 다시 시도해 주세요.');
         } else if (result.kind === 'stopped') {
           setNotice('다운로드를 중지했습니다. 지금까지 받은 지도 자료는 이 기기에 남아 있습니다.');
         } else if (result.kind === 'unavailable' || result.kind === 'busy') {

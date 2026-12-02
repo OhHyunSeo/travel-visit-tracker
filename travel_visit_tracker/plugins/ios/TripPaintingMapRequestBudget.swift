@@ -8,6 +8,18 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
     case newOperation, resumeOperation
   }
 
+  enum OpeningFailure: Error {
+    case storageFull, unavailable
+
+    fileprivate init(fileError: Int32) {
+      self = fileError == ENOSPC || fileError == EDQUOT ? .storageFull : .unavailable
+    }
+
+    fileprivate init(sqliteError: Int32) {
+      self = sqliteError == SQLITE_FULL ? .storageFull : .unavailable
+    }
+  }
+
   struct Permit {
     fileprivate let id: UUID
     let url: URL
@@ -31,22 +43,90 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
 
   private enum Activity { case reserved, dispatched }
 
-  private let scope: TripPaintingMapRequestScope
+  let scope: TripPaintingMapRequestScope
   private let identity: String
   private let database: BudgetDatabase
   private let lock = NSLock()
   private var active: [UUID: Activity] = [:]
   private var charges: Charges?
 
-  init?(scope: TripPaintingMapRequestScope, directory: URL, opening: Opening) {
-    guard let identity = scope.identityHash(), let database = BudgetDatabase.open(directory, opening: opening)
-    else { return nil }
-    if opening == .newOperation, !database.prepare(identity) { return nil }
-    guard let charges = database.read(identity: identity, limits: scope.limits) else { return nil }
+  #if TP_MAP_TRANSPORT_FIXTURE
+  private final class FixtureCreationLimit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+
+    func arm() { lock.withLock { armed = true } }
+
+    func consume() -> Bool {
+      lock.withLock {
+        defer { armed = false }
+        return armed
+      }
+    }
+  }
+
+  private static let fixtureCreationLimit = FixtureCreationLimit()
+
+  static func limitNextNewLedgerToOnePageForFixture() { fixtureCreationLimit.arm() }
+  #endif
+
+  convenience init?(scope: TripPaintingMapRequestScope, directory: URL, opening: Opening) {
+    guard let ledger = try? Self.openLedger(scope: scope, directory: directory, opening: opening) else { return nil }
+    self.init(scope: scope, identity: ledger.identity, database: ledger.database, charges: ledger.charges)
+  }
+
+  private init(scope: TripPaintingMapRequestScope, identity: String, database: BudgetDatabase, charges: Charges) {
     self.scope = scope
     self.identity = identity
     self.database = database
     self.charges = charges
+  }
+
+  /// Publish the complete ledger directory atomically. An existing directory is always a resume.
+  static func openOperation(scope: TripPaintingMapRequestScope, root: URL) throws -> TripPaintingMapRequestBudget {
+    guard root.isFileURL, !root.path.utf8.contains(0) else { throw OpeningFailure.unavailable }
+    let directory = root.appendingPathComponent(scope.operationId, isDirectory: true)
+    var info = stat()
+    if lstat(directory.path, &info) == 0 {
+      return try resume(scope: scope, directory: directory)
+    }
+    guard errno == ENOENT else { throw OpeningFailure(fileError: errno) }
+
+    let staging = root.appendingPathComponent(".preparing-\(UUID().uuidString)", isDirectory: true)
+    guard mkdir(staging.path, S_IRWXU) == 0 else { throw OpeningFailure(fileError: errno) }
+    var published = false
+    defer { if !published { try? FileManager.default.removeItem(at: staging) } }
+
+    // Release SQLite and the lock before moving the directory so later journals use the final path.
+    try prepareStagingLedger(scope: scope, directory: staging)
+    if renamex_np(staging.path, directory.path, UInt32(RENAME_EXCL)) == 0 {
+      published = true
+    } else if errno != EEXIST {
+      throw OpeningFailure(fileError: errno)
+    }
+    return try resume(scope: scope, directory: directory)
+  }
+
+  private static func prepareStagingLedger(scope: TripPaintingMapRequestScope, directory: URL) throws {
+    _ = try openLedger(scope: scope, directory: directory, opening: .newOperation)
+  }
+
+  private static func resume(scope: TripPaintingMapRequestScope, directory: URL) throws -> TripPaintingMapRequestBudget {
+    var info = stat()
+    guard lstat(directory.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR
+    else { throw OpeningFailure.unavailable }
+    let ledger = try openLedger(scope: scope, directory: directory, opening: .resumeOperation)
+    return TripPaintingMapRequestBudget(scope: scope, identity: ledger.identity, database: ledger.database,
+                                        charges: ledger.charges)
+  }
+
+  private static func openLedger(scope: TripPaintingMapRequestScope, directory: URL, opening: Opening)
+    throws -> (identity: String, database: BudgetDatabase, charges: Charges) {
+    guard let identity = scope.identityHash() else { throw OpeningFailure.unavailable }
+    let database = try BudgetDatabase.open(directory, opening: opening)
+    if opening == .newOperation { try database.prepare(identity) }
+    guard let charges = database.read(identity: identity, limits: scope.limits) else { throw OpeningFailure.unavailable }
+    return (identity, database, charges)
   }
 
   func reserve(_ request: URLRequest, maximumBodyBytes: Int) -> Decision {
@@ -114,17 +194,17 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
       close(fileLock)
     }
 
-    static func open(_ directory: URL, opening: Opening) -> BudgetDatabase? {
+    static func open(_ directory: URL, opening: Opening) throws -> BudgetDatabase {
       guard directory.isFileURL, !directory.path.utf8.contains(0),
             let canonicalDirectory = realpath(directory.path, nil)
-      else { return nil }
+      else { throw OpeningFailure.unavailable }
       defer { free(canonicalDirectory) }
       let root = URL(fileURLWithPath: String(cString: canonicalDirectory), isDirectory: true)
       let ledger = root.appendingPathComponent("request-budget-v1.sqlite", isDirectory: false)
       let lockPath = root.appendingPathComponent("request-budget-v1.lock", isDirectory: false).path
       let flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
       let fd = openPrivateFile(lockPath, flags | (opening == .newOperation ? O_CREAT : 0))
-      guard fd >= 0 else { return nil }
+      guard fd >= 0 else { throw OpeningFailure(fileError: errno) }
       var handle: OpaquePointer?
       var succeeded = false
       defer {
@@ -136,18 +216,20 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
       var info = stat()
       guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
             flock(fd, LOCK_EX | LOCK_NB) == 0
-      else { return nil }
+      else { throw OpeningFailure.unavailable }
 
       if opening == .newOperation {
         // Claim a new empty file exclusively. An existing, even damaged ledger is never reset.
         let created = openPrivateFile(ledger.path, flags | O_CREAT | O_EXCL)
-        guard created >= 0, close(created) == 0 else { return nil }
+        guard created >= 0 else { throw OpeningFailure(fileError: errno) }
+        guard close(created) == 0 else { throw OpeningFailure(fileError: errno) }
       }
-      guard lstat(ledger.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-            sqlite3_open_v2(ledger.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
-            let db = handle,
-            sqlite3_exec(db, "PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF", nil, nil, nil) == SQLITE_OK
-      else { return nil }
+      guard lstat(ledger.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1
+      else { throw OpeningFailure.unavailable }
+      let opened = sqlite3_open_v2(ledger.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil)
+      guard opened == SQLITE_OK, let db = handle else { throw OpeningFailure(sqliteError: opened) }
+      let configured = sqlite3_exec(db, "PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF", nil, nil, nil)
+      guard configured == SQLITE_OK else { throw OpeningFailure(sqliteError: configured) }
 
       succeeded = true
       return BudgetDatabase(db: db, fileLock: fd)
@@ -157,9 +239,15 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
       Darwin.open(path, flags, mode_t(S_IRUSR | S_IWUSR))
     }
 
-    func prepare(_ identity: String) -> Bool {
+    func prepare(_ identity: String) throws {
+      #if TP_MAP_TRANSPORT_FIXTURE
+      if fixtureCreationLimit.consume() {
+        let limit = sqlite3_exec(db, "PRAGMA max_page_count=1", nil, nil, nil)
+        guard limit == SQLITE_OK else { throw OpeningFailure(sqliteError: limit) }
+      }
+      #endif
       // The identity is a lowercase SHA-256 from the validated scope encoder.
-      execute("""
+      let result = sqlite3_exec(db, """
         BEGIN IMMEDIATE;
         CREATE TABLE request_budget (
           slot INTEGER PRIMARY KEY CHECK (slot=1), scope_hash TEXT NOT NULL,
@@ -168,7 +256,8 @@ final class TripPaintingMapRequestBudget: @unchecked Sendable {
         );
         INSERT INTO request_budget VALUES (1, '\(identity)', 0, 0);
         COMMIT;
-        """)
+        """, nil, nil, nil)
+      guard result == SQLITE_OK else { throw OpeningFailure(sqliteError: result) }
     }
 
     func read(identity: String, limits: TripPaintingMapRequestScope.Limits) -> Charges? {

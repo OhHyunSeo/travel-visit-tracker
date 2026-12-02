@@ -45,14 +45,20 @@ final class TripPaintingMapRequestQueue: @unchecked Sendable {
   }
   #endif
 
-  init?(scope: TripPaintingMapRequestScope, directory: URL, opening: TripPaintingMapRequestBudget.Opening,
-        destination: TripPaintingMapHTTPExchange.Destination, queue: DispatchQueue, timeout: TimeInterval) {
+  convenience init?(scope: TripPaintingMapRequestScope, directory: URL, opening: TripPaintingMapRequestBudget.Opening,
+                    destination: TripPaintingMapHTTPExchange.Destination, queue: DispatchQueue, timeout: TimeInterval) {
     guard (0.05...30).contains(timeout),
           let budget = TripPaintingMapRequestBudget(scope: scope, directory: directory, opening: opening)
     else { return nil }
+    self.init(budget: budget, destination: destination, queue: queue, timeout: timeout)
+  }
+
+  init?(budget: TripPaintingMapRequestBudget, destination: TripPaintingMapHTTPExchange.Destination,
+        queue: DispatchQueue, timeout: TimeInterval) {
+    guard (0.05...30).contains(timeout) else { return nil }
     self.budget = budget
     self.destination = destination
-    self.scope = scope
+    self.scope = budget.scope
     self.queue = queue
     self.timeout = timeout
   }

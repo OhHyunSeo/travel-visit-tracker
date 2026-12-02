@@ -4,7 +4,9 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+import resource
 import select
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -100,7 +102,7 @@ class MapRequestScopeTests(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         directory = Path(temp.name)
         cls.probe = directory / "scope-probe"
-        subprocess.run(["xcrun", "swiftc", "-module-cache-path", str(directory / "module-cache"),
+        subprocess.run(["xcrun", "swiftc", "-D", "TP_MAP_TRANSPORT_FIXTURE", "-module-cache-path", str(directory / "module-cache"),
                         str(APP / "plugins/ios/TripPaintingMapRequestScope.swift"),
                         str(APP / "plugins/ios/TripPaintingOfflineMapRequestGuard.swift"),
                         str(APP / "plugins/ios/TripPaintingMapRequestBudget.swift"),
@@ -259,10 +261,21 @@ class MapRequestScopeTests(unittest.TestCase):
         return {"scope": case["scope"], "style": case["style"], "metadata": case["saved"],
                 "steps": steps, "resume": resume}
 
-    def budget_events(self, directory, steps, *, resume=False, region=0):
+    def budget_events(self, directory, steps, *, resume=False, region=0, publish=False, storage_fault=None):
         script = self.budget_script(steps, resume=resume, region=region)
-        return json.loads(subprocess.check_output([str(self.probe), "--request-budget", directory],
-                                                  input=json.dumps(script), text=True, timeout=20))
+        command = [str(self.probe), "--request-budget", directory]
+        if publish:
+            command.append("--publish")
+        if storage_fault == "sqlite-full":
+            command.append("--limit-database-pages")
+
+        def limit_child_size():
+            _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (512, hard_limit))
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+
+        return json.loads(subprocess.check_output(command, input=json.dumps(script), text=True, timeout=20,
+                                                  preexec_fn=limit_child_size if storage_fault == "file-size" else None))
 
     def vector_tile(self):
         scope = json.loads(self.cases[0]["scope"])
@@ -349,6 +362,36 @@ class MapRequestScopeTests(unittest.TestCase):
             broken.symlink_to(target)
             self.assertFalse(self.budget_events(temp, [], resume=True)['opened'])
             self.assertEqual(target.read_bytes(), b"invalid ledger bytes")
+
+    def test_operation_ledger_retries_after_initial_sqlite_storage_failure(self):
+        request = {"action": "reserve", "address": self.vector_tile(), "bytes": 10}
+        operation = json.loads(self.cases[0]["scope"])["operationId"]
+        for fault, reason in [("sqlite-full", "storage full"), ("file-size", "unavailable")]:
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self.assertEqual(self.budget_events(temp, [request], publish=True, storage_fault=fault),
+                                 {"opened": False, "events": [reason]})
+                self.assertEqual(list(root.iterdir()), [])
+                expected = {"opened": True, "events": ["vectorTile:10"]}
+                self.assertEqual(self.budget_events(temp, [request], publish=True), expected)
+                self.assertEqual(self.budget_events(temp, [request], publish=True), expected)
+                self.assertEqual(list(root.iterdir()), [root / operation])
+                with sqlite3.connect(root / operation / "request-budget-v1.sqlite") as database:
+                    self.assertEqual(database.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+                    self.assertEqual(database.execute("SELECT tile_attempts,reserved_bytes FROM request_budget").fetchone(),
+                                     (2, 20))
+
+    def test_operation_publication_preserves_an_existing_invalid_directory(self):
+        operation = json.loads(self.cases[0]["scope"])["operationId"]
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / operation
+            directory.mkdir()
+            unrelated = directory / "sentinel"
+            unrelated.write_bytes(b"keep this")
+            self.assertEqual(self.budget_events(temp, [], publish=True),
+                             {"opened": False, "events": ["unavailable"]})
+            self.assertEqual(list(directory.iterdir()), [unrelated])
+            self.assertEqual(unrelated.read_bytes(), b"keep this")
 
 
 if __name__ == "__main__":

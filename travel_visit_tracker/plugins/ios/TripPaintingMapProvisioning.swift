@@ -163,14 +163,16 @@ public final class TripPaintingMapProvisioning: NSObject {
     guard pack.state != .active else { return completion(["kind": "busy"]) }
     guard pack.state == .inactive else { return completion(["kind": "unavailable"]) }
 
-    let directory = configuration.ledgerRoot.appendingPathComponent(route.scope.operationId, isDirectory: true)
-    let creation = mkdir(directory.path, S_IRWXU)
-    guard (creation == 0 || errno == EEXIST), isDirectory(directory) else {
+    let budget: TripPaintingMapRequestBudget
+    do {
+      budget = try TripPaintingMapRequestBudget.openOperation(scope: route.scope, root: configuration.ledgerRoot)
+    } catch TripPaintingMapRequestBudget.OpeningFailure.storageFull {
+      return completion(["kind": "storage-full", "packId": packId])
+    } catch {
       return completion(["kind": "unavailable"])
     }
     let queue = DispatchQueue(label: "TripPaintingMapFixtureDownload")
-    guard let requests = TripPaintingMapRequestQueue(scope: route.scope, directory: directory,
-                                                     opening: creation == 0 ? .newOperation : .resumeOperation,
+    guard let requests = TripPaintingMapRequestQueue(budget: budget,
                                                      destination: configuration.destination,
                                                      queue: queue, timeout: 30)
     else { return completion(["kind": "unavailable"]) }

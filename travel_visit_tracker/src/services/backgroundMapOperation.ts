@@ -236,7 +236,7 @@ export type BackgroundMapInactivePackResult =
   | { kind: 'busy' | 'unavailable' };
 
 export type BackgroundMapBoundStartResult =
-  | { kind: 'started' | 'missing-pack'; packId: string }
+  | { kind: 'started' | 'missing-pack' | 'storage-full'; packId: string }
   | { kind: 'busy' | 'conflict' | 'unavailable' };
 
 /** Recheck a durable pack binding before an explicit start. The native gate decides whether to resume. */
@@ -278,7 +278,9 @@ export async function startBoundBackgroundMapPack(
     const result = raw as Record<string, unknown>;
     const kind = result.kind;
     if (kind === 'busy' || kind === 'conflict' || kind === 'unavailable') return { kind };
-    return kind === 'started' && result.packId === packId ? { kind, packId } : { kind: 'conflict' };
+    return (kind === 'started' || kind === 'storage-full') && result.packId === packId
+      ? { kind, packId }
+      : { kind: 'conflict' };
   } finally {
     startingPacks.delete(store);
   }

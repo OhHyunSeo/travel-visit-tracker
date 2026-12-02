@@ -25,14 +25,26 @@ struct MapRequestBudgetProbe {
     let events: [String]
   }
 
-  static func run(_ data: Data, in directory: URL, hold: Bool) throws {
+  static func run(_ data: Data, in directory: URL, hold: Bool, publish: Bool, limitDatabasePages: Bool) throws {
+    if limitDatabasePages { TripPaintingMapRequestBudget.limitNextNewLedgerToOnePageForFixture() }
     let script = try JSONDecoder().decode(Script.self, from: data)
     let scope = TripPaintingMapRequestScope.validatePrepared(script.scope, styleJSON: script.style, metadataJSON: script.metadata)
-    let budget = scope.flatMap { TripPaintingMapRequestBudget(scope: $0, directory: directory,
-                                                              opening: script.resume ? .resumeOperation : .newOperation) }
+    let budget: TripPaintingMapRequestBudget?
     var events: [String] = []
+    if publish, let scope {
+      switch Result(catching: { try TripPaintingMapRequestBudget.openOperation(scope: scope, root: directory) }) {
+      case .success(let opened): budget = opened
+      case .failure(let error):
+        budget = nil
+        events = [error as? TripPaintingMapRequestBudget.OpeningFailure == .storageFull ? "storage full" : "unavailable"]
+      }
+    } else {
+      budget = scope.flatMap { TripPaintingMapRequestBudget(scope: $0, directory: directory,
+                                                           opening: script.resume ? .resumeOperation : .newOperation) }
+    }
     if let budget, let scope {
-      events = runSteps(script.steps, budget: budget, scope: scope, directory: directory)
+      let ledger = publish ? directory.appendingPathComponent(scope.operationId, isDirectory: true) : directory
+      events = runSteps(script.steps, budget: budget, scope: scope, directory: ledger)
     }
     FileHandle.standardOutput.write(try JSONEncoder().encode(Report(opened: budget != nil, events: events)))
     FileHandle.standardOutput.write(Data("\n".utf8))
