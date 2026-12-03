@@ -12,6 +12,10 @@ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(isCacheOnly) {
   return @([TripPaintingMapBootstrap isCacheOnly]);
 }
 
+RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(completedMapReadsAreProtected) {
+  return @([TripPaintingMapBootstrap completedMapReadsAreProtected]);
+}
+
 RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(canStartPreparedPack) {
   return @([TripPaintingMapProvisioning canStartPreparedPack]);
 }

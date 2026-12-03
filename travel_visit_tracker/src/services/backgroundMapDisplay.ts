@@ -14,7 +14,7 @@ export type SavedBackgroundMap = Readonly<{
 }>;
 
 type DisplayDependencies = {
-  isCacheOnly(): boolean;
+  canReadSavedMap(): boolean;
   recover(): Promise<{ kind: string; packId?: string }>;
   styleForPack: BackgroundMapOperationRepository['styleForPack'];
   digestStyle(style: string): Promise<string>;
@@ -22,13 +22,13 @@ type DisplayDependencies = {
 };
 
 export async function loadSavedBackgroundMap({
-  isCacheOnly,
+  canReadSavedMap,
   recover,
   styleForPack,
   digestStyle,
   resolveCompletedStyle,
 }: DisplayDependencies): Promise<SavedBackgroundMap | null> {
-  if (!isCacheOnly()) return null;
+  if (!canReadSavedMap()) return null;
   const status = await recover();
   if (status.kind !== 'complete' || !status.packId) return null;
 
@@ -64,7 +64,7 @@ export async function loadSavedBackgroundMap({
       return null;
     }
   }
-  if (!isCacheOnly()) return null;
+  if (!canReadSavedMap()) return null;
 
   const { regionId, bounds, minZoom, maxZoom } = readBackgroundMapPlan(saved.metadata.plan);
   // The viewport can straddle a tile boundary even with a constrained camera center.

@@ -45,7 +45,7 @@ function setup(authoredStyle: unknown = style) {
   });
   const saved = { styleJson, metadata };
   const dependencies = {
-    isCacheOnly: vi.fn(() => true),
+    canReadSavedMap: vi.fn(() => true),
     recover: vi.fn(async (): Promise<{ kind: string; packId?: string }> => ({
       kind: 'complete',
       packId,
@@ -107,14 +107,14 @@ describe('displaying a saved map', () => {
 
   it('leaves the SDK untouched when the native app cannot confirm cache-only operation', async () => {
     const { dependencies } = setup();
-    dependencies.isCacheOnly.mockReturnValue(false);
+    dependencies.canReadSavedMap.mockReturnValue(false);
     await expect(loadSavedBackgroundMap(dependencies)).resolves.toBeNull();
     expect(dependencies.recover).not.toHaveBeenCalled();
   });
 
   it('does not publish a style after the cache-only capability changes', async () => {
     const { dependencies } = setup();
-    dependencies.isCacheOnly.mockReturnValueOnce(true).mockReturnValue(false);
+    dependencies.canReadSavedMap.mockReturnValueOnce(true).mockReturnValue(false);
     await expect(loadSavedBackgroundMap(dependencies)).resolves.toBeNull();
   });
 
@@ -246,7 +246,7 @@ describe('displaying a saved map', () => {
     dependencies.resolveCompletedStyle.mockRejectedValueOnce(new Error('Native resolver is unavailable'));
     await expect(loadSavedBackgroundMap(dependencies)).resolves.toBeNull();
     dependencies.resolveCompletedStyle.mockImplementationOnce(async () => {
-      dependencies.isCacheOnly.mockReturnValue(false);
+      dependencies.canReadSavedMap.mockReturnValue(false);
       return { kind: 'alias', styleJSON: JSON.stringify(alias) };
     });
     await expect(loadSavedBackgroundMap(dependencies)).resolves.toBeNull();

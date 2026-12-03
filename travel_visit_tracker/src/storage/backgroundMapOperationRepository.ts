@@ -3,6 +3,7 @@ import {
   readBackgroundMapPackMetadata,
   type BackgroundMapPackMetadata,
 } from '../domain/backgroundMapPack';
+import { readBackgroundMapPlan } from '../domain/backgroundMapPlan';
 import type { SqlConnection } from './repository';
 
 export type BackgroundMapOperation = Readonly<{
@@ -11,8 +12,30 @@ export type BackgroundMapOperation = Readonly<{
 }>;
 
 const maxStyleBytes = 96 * 1024;
+const styleConstraint = (column: string) =>
+  `CHECK (${column} IS NULL OR length(CAST(${column} AS BLOB)) BETWEEN 1 AND ${maxStyleBytes})`;
 
-// SDK packs are device-wide. Keep the single provisional download in a separate database.
+const additionalColumns = {
+  style_json: `TEXT ${styleConstraint('style_json')}`,
+  replacement_metadata: 'TEXT CHECK (length(replacement_metadata) <= 20000)',
+  replacement_pack_id: 'TEXT CHECK (replacement_pack_id IS NULL OR length(replacement_pack_id) = 36)',
+  replacement_style_json: `TEXT ${styleConstraint('replacement_style_json')}`,
+  removal_pending: 'INTEGER NOT NULL DEFAULT 0 CHECK (removal_pending IN (0,1))',
+};
+
+export type BackgroundMapPackBinding = Readonly<{
+  metadata: BackgroundMapPackMetadata;
+  packId: string;
+  styleJson: string;
+}>;
+
+type BackgroundMapReplacement = Omit<BackgroundMapPackBinding, 'packId'> & { packId: string | null };
+
+function bindingParameters({ metadata, packId, styleJson }: BackgroundMapPackBinding) {
+  return [JSON.stringify(readBackgroundMapPackMetadata(metadata)), packId, styleJson] as const;
+}
+
+// The active and replacement map live together so one statement can switch what the app displays.
 export class BackgroundMapOperationRepository {
   constructor(private readonly db: SqlConnection) {}
 
@@ -22,18 +45,19 @@ export class BackgroundMapOperationRepository {
         slot INTEGER PRIMARY KEY CHECK (slot = 1),
         metadata TEXT NOT NULL CHECK (length(metadata) <= 20000),
         pack_id TEXT CHECK (pack_id IS NULL OR length(pack_id) = 36),
-        style_json TEXT CHECK (style_json IS NULL OR length(CAST(style_json AS BLOB)) BETWEEN 1 AND ${maxStyleBytes})
+        ${Object.entries(additionalColumns).map(([name, definition]) => `${name} ${definition}`).join(',\n        ')}
       );
     `);
     // A previous installation may already have a prepared operation in the original table.
     const columns = () =>
       this.db.all<{ name: string }>('PRAGMA table_info(background_map_operation)');
-    if ((await columns()).some(({ name }) => name === 'style_json')) return;
+    const missing = (known: { name: string }[]) => Object.entries(additionalColumns)
+      .filter(([name]) => !known.some((column) => column.name === name));
+    if (missing(await columns()).length === 0) return;
     await this.db.exec('BEGIN IMMEDIATE');
     try {
-      if (!(await columns()).some(({ name }) => name === 'style_json'))
-        await this.db.exec(`ALTER TABLE background_map_operation ADD COLUMN style_json TEXT
-          CHECK (style_json IS NULL OR length(CAST(style_json AS BLOB)) BETWEEN 1 AND ${maxStyleBytes})`);
+      for (const [name, definition] of missing(await columns()))
+        await this.db.exec(`ALTER TABLE background_map_operation ADD COLUMN ${name} ${definition}`);
       await this.db.exec('COMMIT');
     } catch (error) {
       await this.db.exec('ROLLBACK');
@@ -105,6 +129,92 @@ export class BackgroundMapOperationRepository {
     return result.changes === 1;
   }
 
+  async replacement(): Promise<BackgroundMapReplacement | null> {
+    const row = await this.db.first<{ metadata: string; packId: string | null; styleJson: string | null }>(
+      `SELECT replacement_metadata AS metadata, replacement_pack_id AS packId, replacement_style_json AS styleJson
+       FROM background_map_operation WHERE slot=1 AND replacement_metadata IS NOT NULL`,
+    );
+    if (!row) return null;
+    if (!row.styleJson || (row.packId !== null && !backgroundMapUuid.test(row.packId)))
+      throw new Error('Invalid saved replacement background map');
+    return { ...row, styleJson: row.styleJson, metadata: readBackgroundMapPackMetadata(JSON.parse(row.metadata)) };
+  }
+
+  async stageReplacement(
+    active: BackgroundMapPackBinding,
+    metadata: BackgroundMapPackMetadata,
+    styleJson: string,
+  ): Promise<boolean> {
+    if (!backgroundMapUuid.test(active.packId) || active.metadata.operationId === metadata.operationId) return false;
+    const saved = JSON.stringify(readBackgroundMapPackMetadata(metadata));
+    const from = readBackgroundMapPlan(active.metadata.plan);
+    const to = readBackgroundMapPlan(metadata.plan);
+    if (
+      from.regionId !== to.regionId ||
+      from.boundaryPackId !== to.boundaryPackId ||
+      from.boundaryPackVersion !== to.boundaryPackVersion ||
+      from.minZoom !== to.minZoom ||
+      from.maxZoom !== to.maxZoom ||
+      (from.revision.styleSha256 === to.revision.styleSha256 && from.revision.tileVersion === to.revision.tileVersion)
+    )
+      return false;
+    const result = await this.db.run(
+      `UPDATE background_map_operation SET replacement_metadata=?, replacement_style_json=?
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?
+       AND replacement_metadata IS NULL AND removal_pending=0`,
+      saved,
+      styleJson,
+      ...bindingParameters(active),
+    );
+    return result.changes === 1;
+  }
+
+  async bindReplacementPack(
+    active: BackgroundMapPackBinding,
+    replacement: Omit<BackgroundMapPackBinding, 'packId'>,
+    packId: string,
+  ): Promise<boolean> {
+    if (!backgroundMapUuid.test(packId) || packId === active.packId) return false;
+    const candidate = bindingParameters({ ...replacement, packId });
+    const result = await this.db.run(
+      `UPDATE background_map_operation SET replacement_pack_id=?
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?
+       AND replacement_metadata=? AND replacement_style_json=?
+       AND (replacement_pack_id IS NULL OR replacement_pack_id=?) AND removal_pending=0`,
+      packId,
+      ...bindingParameters(active),
+      candidate[0],
+      candidate[2],
+      packId,
+    );
+    return result.changes === 1;
+  }
+
+  async activateReplacement(
+    active: BackgroundMapPackBinding,
+    replacement: BackgroundMapPackBinding,
+  ): Promise<boolean> {
+    const result = await this.db.run(
+      `UPDATE background_map_operation
+       SET metadata=replacement_metadata, pack_id=replacement_pack_id, style_json=replacement_style_json,
+           replacement_metadata=NULL, replacement_pack_id=NULL, replacement_style_json=NULL
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND removal_pending=0
+       AND replacement_metadata=? AND replacement_pack_id=? AND replacement_style_json=?`,
+      ...bindingParameters(active),
+      ...bindingParameters(replacement),
+    );
+    return result.changes === 1;
+  }
+
+  async reservePackRemoval(binding: BackgroundMapPackBinding): Promise<boolean> {
+    const result = await this.db.run(
+      `UPDATE background_map_operation SET removal_pending=1
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND replacement_metadata IS NULL`,
+      ...bindingParameters(binding),
+    );
+    return result.changes === 1;
+  }
+
   async clearRemovedPack(
     expected: BackgroundMapPackMetadata,
     packId: string,
@@ -113,7 +223,9 @@ export class BackgroundMapOperationRepository {
     if (!backgroundMapUuid.test(packId)) return false;
     const saved = JSON.stringify(readBackgroundMapPackMetadata(expected));
     const result = await this.db.run(
-      'DELETE FROM background_map_operation WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?',
+      `DELETE FROM background_map_operation
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?
+       AND replacement_metadata IS NULL AND removal_pending=1`,
       saved,
       packId,
       styleJson,

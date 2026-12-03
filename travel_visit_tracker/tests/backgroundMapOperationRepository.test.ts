@@ -8,10 +8,15 @@ import { createBackgroundMapPackMetadata } from '../src/domain/backgroundMapPack
 import { planBackgroundMap } from '../src/domain/backgroundMapPlan';
 import {
   recoverBackgroundMapOperation,
+  prepareInactiveBackgroundMapPack,
   registerPreparedBackgroundMapStyle,
   validatePreparedBackgroundMapDownload,
   type BackgroundMapRequestScope,
 } from '../src/services/backgroundMapOperation';
+import {
+  publishBackgroundMapReplacement,
+  replacementBackgroundMapStore,
+} from '../src/services/backgroundMapReplacement';
 import { BackgroundMapOperationRepository } from '../src/storage/backgroundMapOperationRepository';
 import type { SqlConnection, SqlValue } from '../src/storage/repository';
 
@@ -25,6 +30,14 @@ const metadata = createBackgroundMapPackMetadata(plan, {
   operationId: '3b433638-83b7-4d7b-ae95-63c41f70abcd',
   tileJsonSha256: 'b'.repeat(64),
   localStyleSha256: 'c'.repeat(64),
+});
+const newerPlan = planBackgroundMap(regions[0].id, {
+  ...plan.revision, tileVersion: '20261029_120000_pt',
+});
+const replacementMetadata = createBackgroundMapPackMetadata(newerPlan, {
+  operationId: '4b433638-83b7-4d7b-ae95-63c41f70abcd',
+  tileJsonSha256: 'd'.repeat(64),
+  localStyleSha256: 'e'.repeat(64),
 });
 
 function adapter(db: DatabaseSync): SqlConnection {
@@ -91,9 +104,72 @@ describe('saved background map operation', () => {
     expect(await repository.clearRemovedPack(metadata, packId, '{}')).toBe(false);
     expect(await repository.clearRemovedPack({ ...metadata, operationId: otherId }, packId, styleJson)).toBe(false);
     expect(await repository.current()).toEqual({ metadata, packId });
+    expect(await repository.reservePackRemoval({ metadata, packId, styleJson })).toBe(true);
     expect(await repository.clearRemovedPack(metadata, packId, styleJson)).toBe(true);
     expect(await repository.current()).toBeNull();
     expect(db.prepare('SELECT label FROM kept').get()).toEqual({ label: 'original' });
+  });
+
+  it('retains the active version through replacement preparation, restart and a rejected publication', async () => {
+    const active = { metadata, packId, styleJson: '{"version":8,"name":"old"}' };
+    const candidate = { metadata: replacementMetadata, packId: otherId, styleJson: '{"version":8,"name":"new"}' };
+    await repository.prepare(metadata, active.styleJson);
+    await repository.bindPack(metadata, packId);
+    expect(await repository.stageReplacement(active, replacementMetadata, candidate.styleJson)).toBe(true);
+    expect(await repository.styleForPack(otherId)).toBeNull();
+    let packs = [{ id: packId, bounds: plan.bounds, metadata }];
+    await expect(prepareInactiveBackgroundMapPack(replacementBackgroundMapStore(repository), async () => packs, async () => {
+      packs = [...packs, { id: otherId, bounds: newerPlan.bounds, metadata: replacementMetadata }];
+      return { kind: 'prepared', packId: otherId };
+    })).resolves.toEqual({ kind: 'prepared', packId: otherId });
+
+    db.close();
+    db = new DatabaseSync(path);
+    repository = new BackgroundMapOperationRepository(adapter(db));
+    expect(await repository.replacement()).toEqual(candidate);
+    expect(await repository.current()).toEqual({ metadata, packId });
+    expect(await publishBackgroundMapReplacement(repository, async () => packs, async () => false)).toBe(false);
+    expect(await repository.current()).toEqual({ metadata, packId });
+
+    db.exec(`CREATE TRIGGER reject_publication BEFORE UPDATE ON background_map_operation
+      WHEN NEW.metadata != OLD.metadata BEGIN SELECT RAISE(ABORT, 'write interrupted'); END`);
+    await expect(publishBackgroundMapReplacement(repository, async () => packs, async () => true))
+      .rejects.toThrow('write interrupted');
+    expect(await repository.replacement()).toEqual(candidate);
+    expect(await repository.current()).toEqual({ metadata, packId });
+    db.exec('DROP TRIGGER reject_publication');
+
+    expect(await publishBackgroundMapReplacement(repository, async () => packs, async (checked) => {
+      expect(checked).toEqual(candidate);
+      return true;
+    })).toBe(true);
+    expect(await repository.current()).toEqual({ metadata: replacementMetadata, packId: otherId });
+    expect(await repository.replacement()).toBeNull();
+    expect(await repository.styleForPack(otherId)).toEqual({ metadata: replacementMetadata, styleJson: candidate.styleJson });
+    expect(packs.map((pack) => pack.id)).toEqual([packId, otherId]);
+  });
+
+  it('prevents removal and staging from winning on different SQLite connections', async () => {
+    const active = { metadata, packId, styleJson: '{"version":8}' };
+    await repository.prepare(metadata, active.styleJson);
+    await repository.bindPack(metadata, packId);
+    const other = new DatabaseSync(path);
+    try {
+      const second = new BackgroundMapOperationRepository(adapter(other));
+      expect(await repository.reservePackRemoval(active)).toBe(true);
+      expect(await second.stageReplacement(active, replacementMetadata, '{}')).toBe(false);
+      expect(await repository.reservePackRemoval(active)).toBe(true);
+      expect(await repository.clearRemovedPack(metadata, packId, active.styleJson)).toBe(true);
+      expect(await repository.prepare(metadata, active.styleJson)).toBe(true);
+      expect(await repository.bindPack(metadata, packId)).toBe(true);
+      expect(await second.stageReplacement(active, { ...metadata, operationId: replacementMetadata.operationId }, '{}')).toBe(false);
+      expect(await second.stageReplacement(active, replacementMetadata, '{}')).toBe(true);
+      expect(await repository.reservePackRemoval(active)).toBe(false);
+      expect(await repository.clearRemovedPack(metadata, packId, active.styleJson)).toBe(false);
+      expect(await repository.current()).toEqual({ metadata, packId });
+    } finally {
+      other.close();
+    }
   });
 
   it('validates the exact unbound record after reopen and skips missing, foreign and bound rows', async () => {

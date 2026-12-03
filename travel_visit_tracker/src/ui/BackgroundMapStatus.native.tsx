@@ -20,7 +20,9 @@ type MapStatus =
   | { kind: 'checking' }
   | { kind: 'error' };
 
-type PackAction = { kind: 'prepare' | 'start' } | { kind: 'stop' | 'remove'; packId: string };
+type PackAction =
+  | { kind: 'prepare' | 'start'; replacement: boolean }
+  | { kind: 'stop' | 'remove'; packId: string };
 
 const actionMessages = {
   prepare: {
@@ -81,7 +83,7 @@ export function checkBackgroundMapStatus(update: (status: MapStatus) => void, sh
   };
   const timeout = setTimeout(() => finish({ kind: 'error' }), checkTimeoutMs);
   if (showChecking) update({ kind: 'checking' });
-  void recoverInstalledBackgroundMapOperation().then(finish, () => finish({ kind: 'error' }));
+  void recoverInstalledBackgroundMapOperation(true).then(finish, () => finish({ kind: 'error' }));
   return stop;
 }
 
@@ -92,24 +94,29 @@ export function BackgroundMapStatus() {
   const stopCheck = useRef<(() => void) | null>(null);
   const focused = useRef(false);
   const pendingAction = useRef<PackAction['kind'] | null>(null);
+  const candidate = status.kind === 'complete' && 'replacement' in status
+    ? status.replacement
+    : undefined;
+  const download = candidate ?? status;
   const refresh = useCallback((showChecking = true) => {
     stopCheck.current?.();
     stopCheck.current = checkBackgroundMapStatus(setStatus, showChecking);
   }, []);
 
   useEffect(() => {
-    if (status.kind !== 'incomplete' || !status.downloading || working !== null ||
+    if (download.kind !== 'incomplete' || !download.downloading || working !== null ||
         !canStopInstalledBackgroundMapPack()) return;
     const timer = setTimeout(() => {
       if (focused.current && !pendingAction.current) refresh(false);
     }, 2_000);
     return () => clearTimeout(timer);
-  }, [status, working, refresh]);
+  }, [download, working, refresh]);
 
   const runPackAction = useCallback(
     async (action: PackAction) => {
       if (pendingAction.current) return;
       const { kind } = action;
+      const replacement = 'replacement' in action && action.replacement;
       pendingAction.current = kind;
       setWorking(kind);
       setNotice(null);
@@ -120,8 +127,8 @@ export function BackgroundMapStatus() {
           : kind === 'stop'
             ? stopInstalledBackgroundMapPack(action.packId)
             : kind === 'prepare'
-              ? prepareInstalledBackgroundMapPack()
-              : startInstalledBackgroundMapPack());
+              ? prepareInstalledBackgroundMapPack(replacement)
+              : startInstalledBackgroundMapPack(replacement));
         if (!focused.current) return;
         if (result.kind === 'prepared') {
           setNotice('지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
@@ -165,10 +172,11 @@ export function BackgroundMapStatus() {
     }, [refresh]),
   );
 
-  const removable =
+  const removable = !candidate && (
     status.kind === 'complete' ||
     status.kind === 'missing-pack' ||
-    (status.kind === 'incomplete' && !status.downloading);
+    (status.kind === 'incomplete' && !status.downloading)
+  );
 
   return (
     <View style={styles.card}>
@@ -181,40 +189,50 @@ export function BackgroundMapStatus() {
       >
         {backgroundMapStatusMessage(status)}
       </Text>
-      {notice && !(status.kind === 'incomplete' && status.storageFull) && (
+      {candidate && (
+        <View>
+          <Text style={styles.heading}>새 지도 버전</Text>
+          <Text style={styles.body} accessibilityLiveRegion="polite">
+            {candidate.kind === 'complete'
+              ? '저장한 새 지도 버전의 정보를 확인하고 있습니다.'
+              : backgroundMapStatusMessage(candidate)}
+          </Text>
+        </View>
+      )}
+      {notice && !(download.kind === 'incomplete' && download.storageFull) && (
         <Text style={styles.body} accessibilityLiveRegion="polite">
           {notice}
         </Text>
       )}
-      {status.kind === 'awaiting-pack' && canPrepareInstalledBackgroundMapPack() && (
+      {download.kind === 'awaiting-pack' && canPrepareInstalledBackgroundMapPack() && (
         <Button
           title={working === 'prepare' ? '지도 팩 준비 중' : '지도 팩 준비하기'}
           disabled={working !== null}
-          onPress={() => runPackAction({ kind: 'prepare' })}
+          onPress={() => runPackAction({ kind: 'prepare', replacement: candidate !== undefined })}
         />
       )}
-      {status.kind === 'incomplete' &&
-        !status.downloading &&
+      {download.kind === 'incomplete' &&
+        !download.downloading &&
         canStartInstalledBackgroundMapPack() && (
           <Button
             title={
               working === 'start'
                 ? '다운로드 시작 중'
-                : status.completedResourceCount > 0
+                : download.completedResourceCount > 0
                   ? '배경 지도 이어받기'
                   : '배경 지도 다운로드 시작'
             }
             disabled={working !== null}
-            onPress={() => runPackAction({ kind: 'start' })}
+            onPress={() => runPackAction({ kind: 'start', replacement: candidate !== undefined })}
           />
         )}
-      {status.kind === 'incomplete' &&
-        status.downloading &&
+      {download.kind === 'incomplete' &&
+        download.downloading &&
         canStopInstalledBackgroundMapPack() && (
           <Button
             title={working === 'stop' ? '다운로드 중지 중' : '배경 지도 다운로드 중지'}
             disabled={working !== null}
-            onPress={() => runPackAction({ kind: 'stop', packId: status.packId })}
+            onPress={() => runPackAction({ kind: 'stop', packId: download.packId })}
           />
         )}
       {removable && canRemoveInstalledBackgroundMapPack() && (

@@ -1,13 +1,20 @@
 import { NativeModules, Platform, TurboModuleRegistry, type TurboModule } from 'react-native';
-import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
+import { CryptoDigestAlgorithm, digest, digestStringAsync } from 'expo-crypto';
 import { backgroundMapUuid } from '../domain/backgroundMapPack';
 import { getBackgroundMapOperationRepository } from '../storage/database';
+import type { BackgroundMapPackBinding } from '../storage/backgroundMapOperationRepository';
+import { loadSavedBackgroundMap } from './backgroundMapDisplay';
 import {
   prepareInactiveBackgroundMapPack,
   recoverBackgroundMapOperation,
   removeBoundBackgroundMapPack,
   startBoundBackgroundMapPack,
 } from './backgroundMapOperation';
+import {
+  publishBackgroundMapReplacement,
+  replacementBackgroundMapStore,
+  stageBackgroundMapReplacement,
+} from './backgroundMapReplacement';
 
 interface NativeOfflineMaps extends TurboModule {
   getPacks(): Promise<unknown>;
@@ -41,12 +48,12 @@ export function canStartInstalledBackgroundMapPack() {
   return nativePackStart() !== undefined;
 }
 
-export async function startInstalledBackgroundMapPack() {
+export async function startInstalledBackgroundMapPack(replacement = false) {
   const module = nativePackStart();
   if (!module) return { kind: 'unavailable' as const };
   const repository = await getBackgroundMapOperationRepository();
   return startBoundBackgroundMapPack(
-    repository,
+    replacement ? replacementBackgroundMapStore(repository) : repository,
     listNativePacks,
     (style) => digestStringAsync(CryptoDigestAlgorithm.SHA256, style),
     (id, style, metadata) => module.startPreparedPack(id, style, metadata),
@@ -100,12 +107,28 @@ export function canPrepareInstalledBackgroundMapPack() {
   return nativePackPreparation() !== undefined;
 }
 
-export async function prepareInstalledBackgroundMapPack() {
+export async function prepareInstalledBackgroundMapPack(replacement = false) {
   const module = nativePackPreparation();
-  if (!module) return { kind: 'unavailable' as const };
+  if (!module || (replacement && !nativePackStart())) return { kind: 'unavailable' as const };
   const repository = await getBackgroundMapOperationRepository();
-  return prepareInactiveBackgroundMapPack(repository, listNativePacks, (style, metadata) =>
-    module.prepareInactivePack(style, metadata),
+  return prepareInactiveBackgroundMapPack(
+    replacement ? replacementBackgroundMapStore(repository) : repository,
+    listNativePacks,
+    (style, metadata) => module.prepareInactivePack(style, metadata),
+  );
+}
+
+export async function stageInstalledBackgroundMapReplacement(
+  input: Parameters<typeof stageBackgroundMapReplacement>[1],
+) {
+  if (!nativePackStart()) return { kind: 'unavailable' as const };
+  const repository = await getBackgroundMapOperationRepository();
+  return stageBackgroundMapReplacement(
+    repository,
+    input,
+    async (bytes) => Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, Uint8Array.from(bytes))))
+      .map((value) => value.toString(16).padStart(2, '0')).join(''),
+    (binding) => inspectCompletedInstalledBackgroundMap(binding, false),
   );
 }
 
@@ -129,12 +152,44 @@ async function listNativePacks() {
 }
 
 /** Read the current SDK list only when a saved operation needs to be reconciled. */
-export async function recoverInstalledBackgroundMapOperation() {
+export async function recoverInstalledBackgroundMapOperation(includeReplacement = false) {
   const repository = await getBackgroundMapOperationRepository();
-  const result = await recoverBackgroundMapOperation(repository, listNativePacks);
-  if (result.kind !== 'found') return result;
+  const native = NativeModules.TripPaintingOfflineMaps;
+  const replacementEnabled = nativePackStart() !== undefined;
+  if (replacementEnabled && native?.isCacheOnly?.() === true) {
+    // A failed replacement check must leave the existing displayed pack available.
+    await publishBackgroundMapReplacement(repository, listNativePacks,
+      (binding) => inspectCompletedInstalledBackgroundMap(binding, true)).catch(() => false);
+  }
+  const displayed = await recoverInstalledPack(repository);
+  if (includeReplacement && replacementEnabled && displayed.kind === 'complete') {
+    const candidate = await recoverInstalledPack(replacementBackgroundMapStore(repository)).catch(() => null);
+    if (candidate && candidate.kind !== 'idle') return { ...displayed, replacement: candidate };
+  }
+  return displayed;
+}
 
-  const packId = result.packId;
+async function recoverInstalledPack(store: Parameters<typeof recoverBackgroundMapOperation>[0]) {
+  const result = await recoverBackgroundMapOperation(store, listNativePacks);
+  return result.kind === 'found' ? readInstalledPackStatus(result.packId) : result;
+}
+
+async function inspectCompletedInstalledBackgroundMap(binding: BackgroundMapPackBinding, requireAlias: boolean) {
+  const native = NativeModules.TripPaintingOfflineMaps;
+  if (typeof native?.resolveCompletedPackStyle !== 'function') return false;
+  return (await loadSavedBackgroundMap({
+    canReadSavedMap: () => native.isCacheOnly?.() === true,
+    recover: () => readInstalledPackStatus(binding.packId),
+    styleForPack: async (id) => id === binding.packId ? binding : null,
+    digestStyle: (style) => digestStringAsync(CryptoDigestAlgorithm.SHA256, style),
+    resolveCompletedStyle: async (id, style, metadata) => {
+      const result = await native.resolveCompletedPackStyle(id, style, metadata);
+      return !requireAlias || result?.kind === 'alias' ? result : null;
+    },
+  })) !== null;
+}
+
+async function readInstalledPackStatus(packId: string) {
   const status = await nativeOfflineMaps().getPackStatus(packId);
   if (status === null) return { kind: 'missing-pack' as const, packId };
   if (!status || typeof status !== 'object')

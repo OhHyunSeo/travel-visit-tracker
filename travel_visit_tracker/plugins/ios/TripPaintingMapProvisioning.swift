@@ -333,8 +333,9 @@ public final class TripPaintingMapProvisioning: NSObject {
   @MainActor private static func completedStyle(packId: String, styleJSON: String,
                                                 metadataJSON: String) -> [String: String] {
     let unavailable = ["kind": "unavailable"]
-    guard isCanonicalPackId(packId), TripPaintingMapBootstrap.isCacheOnly(),
+    guard isCanonicalPackId(packId),
           let route = TripPaintingMapOperationRoute(styleJSON: styleJSON, metadataJSON: metadataJSON),
+          TripPaintingMapBootstrap.canReadCompletedOperation(route.scope.operationId),
           let packs = MLNOfflineStorage.shared.packs,
           case .exact(let pack, _, let packRoute) = storedMatch(packs, route: route, metadataJSON: metadataJSON,
                                                                 boundId: packId, permitsLegacy: true),
@@ -345,7 +346,7 @@ public final class TripPaintingMapProvisioning: NSObject {
     guard expected > 0, expected != UInt64.max, progress.countOfResourcesCompleted >= expected,
           progress.countOfTilesCompleted > 0,
           progress.countOfTilesCompleted <= progress.countOfResourcesCompleted,
-          TripPaintingMapBootstrap.isCacheOnly()
+          TripPaintingMapBootstrap.canReadCompletedOperation(route.scope.operationId)
     else { return unavailable }
     switch packRoute {
     case .legacy: return ["kind": "legacy"]

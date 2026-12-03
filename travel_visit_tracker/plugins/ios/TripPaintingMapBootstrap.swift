@@ -42,10 +42,20 @@ public final class TripPaintingMapBootstrap: NSObject {
   }
 
   @objc public static func isCacheOnly() -> Bool {
+    OfflineMapRequestGuard.policy.isCacheOnly && hasOfflineRequestGuard()
+  }
+
+  @objc public static func completedMapReadsAreProtected() -> Bool {
+    OfflineMapRequestGuard.policy.isBlocked && hasOfflineRequestGuard()
+  }
+
+  static func canReadCompletedOperation(_ operationId: String) -> Bool {
+    OfflineMapRequestGuard.policy.canReadCompletedOperation(operationId) && hasOfflineRequestGuard()
+  }
+
+  private static func hasOfflineRequestGuard() -> Bool {
     let config = MLNNetworkConfiguration.sharedManager.sessionConfiguration ?? .default
-    guard OfflineMapRequestGuard.policy.isCacheOnly,
-          let first = config.protocolClasses?.first
-    else { return false }
+    guard let first = config.protocolClasses?.first else { return false }
     return ObjectIdentifier(first) == ObjectIdentifier(OfflineMapRequestGuard.self)
   }
 

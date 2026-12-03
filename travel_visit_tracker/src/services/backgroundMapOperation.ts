@@ -308,7 +308,8 @@ export async function startBoundBackgroundMapPack(
 
 /** Clear only the explicitly selected binding once native confirms that its pack is gone. */
 export async function removeBoundBackgroundMapPack(
-  store: BoundPackStore & Pick<BackgroundMapOperationRepository, 'clearRemovedPack'>,
+  store: BoundPackStore & Pick<BackgroundMapOperationRepository,
+    'reservePackRemoval' | 'clearRemovedPack'>,
   packId: string,
   listPacks: () => Promise<readonly Pack[]>,
   digestStyle: (style: string) => Promise<string>,
@@ -319,6 +320,7 @@ export async function removeBoundBackgroundMapPack(
   try {
     const checked = await verifyBoundPack(store, listPacks, digestStyle, packId);
     if (checked.kind !== 'verified') return checked;
+    if (!(await store.reservePackRemoval(checked))) return { kind: 'busy' as const };
 
     const raw = await removeNative(packId, checked.styleJson, checked.metadataJSON);
     if (!raw || typeof raw !== 'object' || !('kind' in raw)) return { kind: 'conflict' as const };

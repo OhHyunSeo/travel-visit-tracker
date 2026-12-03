@@ -25,6 +25,8 @@ const native = vi.hoisted(() => ({
           stopPreparedPack?: ReturnType<typeof vi.fn>;
           storageFullForPack?: ReturnType<typeof vi.fn>;
           removeStoredPack?: ReturnType<typeof vi.fn>;
+          isCacheOnly?: ReturnType<typeof vi.fn>;
+          resolveCompletedPackStyle?: ReturnType<typeof vi.fn>;
         }
       | undefined,
   },
@@ -44,6 +46,12 @@ const native = vi.hoisted(() => ({
   styleForPack: vi.fn(),
   bindPack: vi.fn(),
   clearRemovedPack: vi.fn(),
+  reservePackRemoval: vi.fn(),
+  replacement: vi.fn(),
+  bindReplacementPack: vi.fn(),
+  activateReplacement: vi.fn(),
+  isCacheOnly: vi.fn(),
+  resolveCompletedPackStyle: vi.fn(),
 }));
 vi.mock('react-native', () => ({
   Platform: native.platform,
@@ -87,6 +95,8 @@ beforeEach(() => {
     stopPreparedPack: native.stopPreparedPack,
     storageFullForPack: native.storageFullForPack,
     removeStoredPack: native.removeStoredPack,
+    isCacheOnly: native.isCacheOnly,
+    resolveCompletedPackStyle: native.resolveCompletedPackStyle,
   };
   native.canStartPreparedPack.mockReturnValue(false);
   native.openRepository.mockResolvedValue({
@@ -95,9 +105,14 @@ beforeEach(() => {
     preparedDownloadRecord: native.preparedDownloadRecord,
     styleForPack: native.styleForPack,
     clearRemovedPack: native.clearRemovedPack,
+    reservePackRemoval: native.reservePackRemoval,
+    replacement: native.replacement,
+    bindReplacementPack: native.bindReplacementPack,
+    activateReplacement: native.activateReplacement,
   });
   native.current.mockResolvedValue({ metadata, packId: null });
   native.bindPack.mockResolvedValue(true);
+  native.bindReplacementPack.mockResolvedValue(true);
   native.get.mockReturnValue({ getPacks: native.getPacks, getPackStatus: native.getPackStatus });
   native.getPackStatus.mockResolvedValue(complete);
 });
@@ -114,6 +129,7 @@ it('removes the selected pack only through the capable iOS bridge', async () => 
   native.digestStyle.mockResolvedValue(metadata.localStyleSha256);
   native.removeStoredPack.mockResolvedValue({ kind: 'removed', packId: id });
   native.clearRemovedPack.mockResolvedValue(true);
+  native.reservePackRemoval.mockResolvedValue(true);
   expect(canRemoveInstalledBackgroundMapPack()).toBe(true);
   await expect(removeInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'removed', packId: id });
   expect(native.removeStoredPack).toHaveBeenCalledExactlyOnceWith(id, styleJson, JSON.stringify(metadata));
@@ -251,6 +267,66 @@ describe('explicit installed background map pack preparation', () => {
 });
 
 describe('installed background map recovery', () => {
+  it('keeps the displayed map until the replacement has an exact native completed style', async () => {
+    const nextId = '7800ff32-85b5-479a-a4bb-64929a6d5a80';
+    const nextMetadata = createBackgroundMapPackMetadata(
+      planBackgroundMap(plan.regionId, { ...plan.revision, tileVersion: '20261029_120000_pt' }),
+      {
+        ...metadata,
+        operationId: '8739af8d-20ac-42db-ae59-3773944d5530',
+        localStyleSha256: 'd'.repeat(64),
+      },
+    );
+    const origin = 'https://tiles.openfreemap.org';
+    const styleJson = JSON.stringify({
+      version: 8,
+      glyphs: `${origin}/fonts/{fontstack}/{range}.pbf`,
+      sprite: `${origin}/sprites/fixture/ofm`,
+      sources: {
+        openmaptiles: { type: 'vector', tiles: [`${origin}/planet/20261029_120000_pt/{z}/{x}/{y}.pbf`] },
+        ne2_shaded: { type: 'raster', tiles: [`${origin}/natural_earth/ne2sr/{z}/{x}/{y}.png`] },
+      },
+      layers: [{ id: 'fixture', type: 'background' }],
+    });
+    const active = { packId: id, metadata, styleJson: '{"version":8}' };
+    const candidate = { packId: nextId, metadata: nextMetadata, styleJson };
+    native.current.mockResolvedValue(active);
+    native.styleForPack.mockResolvedValue(active);
+    native.replacement.mockResolvedValue(candidate);
+    native.getPacks.mockResolvedValue([pack, {
+      id: nextId, bounds: plan.bounds, metadata: JSON.stringify(nextMetadata),
+    }]);
+    native.canStartPreparedPack.mockReturnValue(true);
+    native.isCacheOnly.mockReturnValue(false);
+    native.getPackStatus.mockImplementation(async (packId) =>
+      packId === id ? complete : { ...complete, id: packId, state: 'active' });
+
+    await expect(recoverInstalledBackgroundMapOperation(true)).resolves.toMatchObject({
+      kind: 'complete', packId: id, replacement: { kind: 'incomplete', packId: nextId, downloading: true },
+    });
+    expect(native.activateReplacement).not.toHaveBeenCalled();
+
+    native.isCacheOnly.mockReturnValue(true);
+    native.getPackStatus.mockImplementation(async (packId) => ({ ...complete, id: packId }));
+    native.digestStyle.mockResolvedValue(nextMetadata.localStyleSha256);
+    native.resolveCompletedPackStyle.mockResolvedValue({ kind: 'alias', styleJSON: styleJson });
+    await expect(recoverInstalledBackgroundMapOperation()).resolves.toMatchObject({ kind: 'complete', packId: id });
+    expect(native.activateReplacement).not.toHaveBeenCalled();
+
+    native.resolveCompletedPackStyle.mockResolvedValue({
+      kind: 'alias',
+      styleJSON: styleJson.replaceAll(origin,
+        `https://offline-style.trip-painting.invalid/v2/${nextMetadata.operationId}/${nextMetadata.localStyleSha256}/resource`),
+    });
+    native.activateReplacement.mockImplementation(async () => {
+      native.current.mockResolvedValue(candidate);
+      native.replacement.mockResolvedValue(null);
+      return true;
+    });
+    await expect(recoverInstalledBackgroundMapOperation()).resolves.toMatchObject({ kind: 'complete', packId: nextId });
+    expect(native.activateReplacement).toHaveBeenCalledExactlyOnceWith(active, candidate);
+  });
+
   it('reads a fresh SDK list on each recovery and can find a newly created pack', async () => {
     native.getPacks.mockResolvedValueOnce([]).mockResolvedValueOnce([pack]);
     await expect(recoverInstalledBackgroundMapOperation()).resolves.toEqual({

@@ -108,6 +108,10 @@ final class OfflineMapRequestPolicy: @unchecked Sendable {
     return blocked && resources == nil
   }
 
+  func canReadCompletedOperation(_ operationId: String) -> Bool {
+    lock.withLock { blocked && resources?.route.scope.operationId != operationId }
+  }
+
   func setBlocked(_ value: Bool) {
     lock.lock()
     blocked = value

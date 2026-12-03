@@ -454,6 +454,7 @@ describe('checking whether a prepared background map can start', () => {
       const store = {
         current: vi.fn().mockResolvedValue(operation),
         styleForPack: vi.fn().mockResolvedValue(saved),
+        reservePackRemoval: vi.fn().mockResolvedValue(true),
         clearRemovedPack: vi.fn().mockResolvedValue(true),
       };
       const listPacks = vi.fn().mockResolvedValue([pack]);

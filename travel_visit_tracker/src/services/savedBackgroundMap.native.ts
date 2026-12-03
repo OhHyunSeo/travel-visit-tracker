@@ -7,7 +7,10 @@ import { recoverInstalledBackgroundMapOperation } from './backgroundMapRecovery.
 export function getSavedBackgroundMap() {
   const native = NativeModules.TripPaintingOfflineMaps;
   return loadSavedBackgroundMap({
-    isCacheOnly: () => native?.isCacheOnly?.() === true,
+    canReadSavedMap: () =>
+      typeof native?.completedMapReadsAreProtected === 'function'
+        ? native.completedMapReadsAreProtected() === true
+        : native?.isCacheOnly?.() === true,
     recover: recoverInstalledBackgroundMapOperation,
     styleForPack: async (packId) =>
       (await getBackgroundMapOperationRepository()).styleForPack(packId),
