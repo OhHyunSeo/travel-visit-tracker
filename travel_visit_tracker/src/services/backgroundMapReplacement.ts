@@ -70,7 +70,7 @@ export function replacementBackgroundMapStore(store: Store, includePendingRemova
     },
     async reservePackRemoval(candidate: BackgroundMapPackBinding) {
       const active = await readActive(store);
-      return !!active && store.reserveReplacementRemoval(active, candidate);
+      return !!active && active.packId !== candidate.packId && store.reserveReplacementRemoval(active, candidate);
     },
     async clearRemovedPack(metadata: BackgroundMapPackBinding['metadata'], packId: string, styleJson: string) {
       const active = await readActive(store);
