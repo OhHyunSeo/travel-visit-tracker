@@ -8,11 +8,14 @@ import {
   canStartInstalledBackgroundMapPack,
   canStopInstalledBackgroundMapPack,
   discardUnboundInstalledBackgroundMapReplacement,
+  installableReviewedBackgroundMapRegions,
   prepareInstalledBackgroundMapPack,
+  prepareReviewedInstalledBackgroundMap,
   recoverInstalledBackgroundMapOperation,
   removeInstalledBackgroundMapPack,
   removePreviousInstalledBackgroundMapPack,
   startInstalledBackgroundMapPack,
+  stageReviewedInstalledBackgroundMapReplacement,
   stopInstalledBackgroundMapPack,
 } from '../services/backgroundMapRecovery.native';
 import { Button } from './Button';
@@ -25,12 +28,22 @@ type MapStatus =
 
 type PackAction =
   | { kind: 'prepare' | 'start'; replacement: boolean }
+  | { kind: 'reviewed-region'; range: Parameters<typeof prepareReviewedInstalledBackgroundMap>[0] }
+  | { kind: 'reviewed-update' }
   | { kind: 'discard'; operationId: string }
   | { kind: 'remove'; packId: string; replacement: boolean }
   | { kind: 'remove-previous'; packId: string }
   | { kind: 'stop'; packId: string };
 
 const actionMessages = {
+  'reviewed-region': {
+    unavailable: '이 지역의 지도 준비를 시작할 수 없습니다. 저장 상태를 다시 확인해 주세요.',
+    failed: '지도 준비 자료를 확인하지 못했습니다.',
+  },
+  'reviewed-update': {
+    unavailable: '새 지도 버전을 준비할 수 없습니다. 저장 상태를 다시 확인해 주세요.',
+    failed: '새 버전의 지도 준비 자료를 확인하지 못했습니다.',
+  },
   discard: {
     unavailable: '지금은 새 버전 준비를 취소할 수 없습니다. 저장 상태를 다시 확인해 주세요.',
     failed: '새 버전 준비 취소를 확인하지 못했습니다. 저장 상태를 다시 확인해 주세요.',
@@ -138,6 +151,12 @@ export function BackgroundMapStatus() {
       try {
         let result;
         switch (action.kind) {
+          case 'reviewed-region':
+            result = await prepareReviewedInstalledBackgroundMap(action.range);
+            break;
+          case 'reviewed-update':
+            result = await stageReviewedInstalledBackgroundMapReplacement();
+            break;
           case 'discard':
             result = await discardUnboundInstalledBackgroundMapReplacement(action.operationId);
             break;
@@ -159,7 +178,9 @@ export function BackgroundMapStatus() {
         }
         if (!focused.current) return;
         if (result.kind === 'prepared') {
-          setNotice('지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
+          setNotice(kind === 'reviewed-region' || kind === 'reviewed-update'
+            ? '지도 저장 범위를 선택했습니다. 이어서 지도 팩을 준비할 수 있습니다.'
+            : '지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
         } else if (result.kind === 'started') {
           setNotice('배경 지도 다운로드를 시작했습니다.');
         } else if (result.kind === 'storage-full') {
@@ -251,6 +272,17 @@ export function BackgroundMapStatus() {
         <Text style={styles.body} accessibilityLiveRegion="polite">
           {notice}
         </Text>
+      )}
+      {status.kind === 'idle' && (
+        <ReviewedMapPicker disabled={working !== null} prepare={(range) => runPackAction({ kind: 'reviewed-region', range })} />
+      )}
+      {'reviewedUpdateAvailable' in status && status.reviewedUpdateAvailable && (
+        <Button
+          title={working === 'reviewed-update' ? '새 버전 확인 중' : '새 지도 버전 준비하기'}
+          secondary
+          disabled={working !== null}
+          onPress={() => runPackAction({ kind: 'reviewed-update' })}
+        />
       )}
       {download.kind === 'awaiting-pack' && !candidate?.removalPending && canPrepareInstalledBackgroundMapPack() && (
         <Button
@@ -351,6 +383,38 @@ export function BackgroundMapStatus() {
         disabled={status.kind === 'checking' || working !== null}
         onPress={() => refresh()}
       />
+    </View>
+  );
+}
+
+function ReviewedMapPicker({ disabled, prepare }: {
+  disabled: boolean;
+  prepare: (range: Parameters<typeof prepareReviewedInstalledBackgroundMap>[0]) => void;
+}) {
+  const [regionId, setRegionId] = useState<string | null>(null);
+  const offers = installableReviewedBackgroundMapRegions();
+  if (offers.length === 0) return null;
+  const offer = offers.find((region) => region.regionId === regionId);
+  if (!offer) return (
+    <View>
+      <Text style={styles.body}>저장할 지역을 선택하세요.</Text>
+      {offers.map((region) => (
+        <Button key={region.regionId} title={region.name} secondary disabled={disabled} onPress={() => setRegionId(region.regionId)} />
+      ))}
+    </View>
+  );
+  return (
+    <View>
+      <Text style={styles.body}>{offer.name}의 확대 범위를 선택하세요.</Text>
+      {Array.from({ length: offer.maxZoom - offer.minZoom + 1 }, (_, index) => {
+        const maxZoom = offer.minZoom + index;
+        const title = maxZoom === offer.minZoom ? `확대 단계 ${maxZoom}` : `확대 단계 ${offer.minZoom}–${maxZoom}`;
+        return (
+          <Button key={maxZoom} title={title} secondary disabled={disabled}
+            onPress={() => prepare({ regionId: offer.regionId, minZoom: offer.minZoom, maxZoom })} />
+        );
+      })}
+      <Button title="지역 다시 선택" secondary disabled={disabled} onPress={() => setRegionId(null)} />
     </View>
   );
 }

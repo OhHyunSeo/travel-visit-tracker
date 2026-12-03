@@ -50,10 +50,10 @@ const coordinateTemplate = '{z}/{x}/{y}';
 const glyphTemplate = '{fontstack}/{range}.pbf';
 const libertyFontStacks = ['Noto Sans Regular', 'Noto Sans Italic', 'Noto Sans Bold'];
 const glyphRangePattern = /^(0|[1-9]\d{0,4})-(0|[1-9]\d{0,4})\.pbf$/;
-const maxDocumentBytes = 64 * 1024;
+export const backgroundMapMetadataMaxBytes = 64 * 1024;
 
 function snapshot(bytes: Uint8Array): Uint8Array {
-  if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > maxDocumentBytes)
+  if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > backgroundMapMetadataMaxBytes)
     throw new BackgroundMapMetadataError('size');
   return Uint8Array.from(bytes);
 }

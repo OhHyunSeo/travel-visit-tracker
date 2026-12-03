@@ -1,11 +1,15 @@
 import { NativeModules, Platform, TurboModuleRegistry, type TurboModule } from 'react-native';
-import { CryptoDigestAlgorithm, digest, digestStringAsync } from 'expo-crypto';
+import { CryptoDigestAlgorithm, digest, digestStringAsync, randomUUID } from 'expo-crypto';
+import reviewedRelease from '../data/reviewed-background-map.json';
+import { readBackgroundMapCatalog, selectBackgroundMapCatalogRange } from '../domain/backgroundMapCatalog';
 import { backgroundMapUuid, findBackgroundMapPack, readBackgroundMapPackMetadata } from '../domain/backgroundMapPack';
+import { readBackgroundMapPlan } from '../domain/backgroundMapPlan';
 import { getBackgroundMapOperationRepository } from '../storage/database';
-import type { BackgroundMapPackBinding } from '../storage/backgroundMapOperationRepository';
+import type { BackgroundMapOperation, BackgroundMapPackBinding } from '../storage/backgroundMapOperationRepository';
 import { loadSavedBackgroundMap } from './backgroundMapDisplay';
 import {
   prepareInactiveBackgroundMapPack,
+  prepareBackgroundMapOperation,
   recoverBackgroundMapOperation,
   removeBoundBackgroundMapPack,
   startBoundBackgroundMapPack,
@@ -22,6 +26,13 @@ import {
 interface NativeOfflineMaps extends TurboModule {
   getPacks(): Promise<unknown>;
   getPackStatus(id: string): Promise<unknown>;
+}
+
+const reviewedCatalog = readBackgroundMapCatalog(reviewedRelease);
+
+async function digestMetadata(bytes: Uint8Array) {
+  return Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, Uint8Array.from(bytes))))
+    .map((value) => value.toString(16).padStart(2, '0')).join('');
 }
 
 type PackPreparationModule = {
@@ -168,10 +179,39 @@ export async function stageInstalledBackgroundMapReplacement(
   return stageBackgroundMapReplacement(
     repository,
     input,
-    async (bytes) => Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, Uint8Array.from(bytes))))
-      .map((value) => value.toString(16).padStart(2, '0')).join(''),
+    digestMetadata,
     (binding) => inspectCompletedInstalledBackgroundMap(binding, false),
   );
+}
+
+export function installableReviewedBackgroundMapRegions() {
+  return nativePackStart() && canPrepareInstalledBackgroundMapPack() ? reviewedCatalog?.regions ?? [] : [];
+}
+
+export async function prepareReviewedInstalledBackgroundMap(
+  range: Parameters<typeof selectBackgroundMapCatalogRange>[1],
+) {
+  if (!nativePackStart() || !canPrepareInstalledBackgroundMapPack()) return { kind: 'unavailable' as const };
+  const input = selectBackgroundMapCatalogRange(reviewedCatalog, range);
+  if (!input) return { kind: 'unavailable' as const };
+  return prepareBackgroundMapOperation(await getBackgroundMapOperationRepository(),
+    { ...input, operationId: randomUUID() }, digestMetadata);
+}
+
+function reviewedUpdate(active: BackgroundMapOperation | null) {
+  if (!reviewedCatalog || !active?.packId) return null;
+  const { regionId, minZoom, maxZoom, revision } = readBackgroundMapPlan(active.metadata.plan);
+  if (revision.styleSha256 === reviewedCatalog.reference.styleSha256 &&
+      revision.tileVersion === reviewedCatalog.reference.tileVersion) return null;
+  return selectBackgroundMapCatalogRange(reviewedCatalog, { regionId, minZoom, maxZoom });
+}
+
+export async function stageReviewedInstalledBackgroundMapReplacement() {
+  if (!nativePackStart() || !canPrepareInstalledBackgroundMapPack()) return { kind: 'unavailable' as const };
+  const repository = await getBackgroundMapOperationRepository();
+  const input = reviewedUpdate(await repository.current());
+  if (!input) return { kind: 'unavailable' as const };
+  return stageInstalledBackgroundMapReplacement({ ...input, operationId: randomUUID() });
 }
 
 function nativeOfflineMaps() {
@@ -226,6 +266,11 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
           ...displayed,
           retired,
         };
+      }
+      if (displayed.kind === 'complete' && reviewedCatalog && canPrepareInstalledBackgroundMapPack()) {
+        const active = await repository.current();
+        if (active?.packId === displayed.packId && reviewedUpdate(active))
+          return { ...displayed, reviewedUpdateAvailable: true as const };
       }
     } catch {
       // The active map's status is independent of its replacement.

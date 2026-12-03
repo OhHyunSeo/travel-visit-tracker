@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { regions } from '../src/data/regions';
+import { regionPack, regions } from '../src/data/regions';
+import { readBackgroundMapCatalog, selectBackgroundMapCatalogRange } from '../src/domain/backgroundMapCatalog';
 import {
   decideBackgroundMapStart,
   prepareBackgroundMapOperation,
@@ -63,6 +64,62 @@ function fixture(styleBytes: Uint8Array = encode(style), tileBytes: Uint8Array =
     reference: { styleSha256: sha256(styleBytes), tileJsonSha256: sha256(tileBytes), tileVersion },
   };
 }
+
+describe('selecting from a bundled reviewed map release', () => {
+  const offer = { regionId, minZoom: 8, maxZoom: 11 };
+  const operationId = '9729af8d-20ac-42db-ae59-3773944d5530';
+  const rawStyle = JSON.stringify(style, null, 2);
+  const rawTileJson = JSON.stringify(tileJson, null, 2);
+  const release = {
+    schemaVersion: 1,
+    boundaryPackId: regionPack.id,
+    boundaryPackVersion: regionPack.version,
+    rawStyle,
+    rawTileJson,
+    reference: fixture(Buffer.from(rawStyle), Buffer.from(rawTileJson)).reference,
+    regions: [offer],
+  };
+
+  it('uses only the reviewed region and zoom interval and sends the exact bundled bytes to preparation', async () => {
+    const catalog = readBackgroundMapCatalog(release);
+    expect(catalog?.regions).toEqual([{ ...offer, name: '강남구' }]);
+    expect(selectBackgroundMapCatalogRange(catalog, { ...offer, maxZoom: 12 })).toBeNull();
+    expect(selectBackgroundMapCatalogRange(catalog, { ...offer, regionId: 'unknown' })).toBeNull();
+    expect(selectBackgroundMapCatalogRange(catalog, { ...offer, minZoom: 10, maxZoom: 9 })).toBeNull();
+
+    const input = selectBackgroundMapCatalogRange(catalog, { ...offer, maxZoom: 9 });
+    expect(input).not.toBeNull();
+    if (!input) throw new Error('Expected catalog choice');
+    expect(Buffer.from(input.bytes.style).toString()).toBe(release.rawStyle);
+    const prepare = vi.fn().mockResolvedValue(true);
+    const saved = await prepareBackgroundMapOperation({ prepare }, { ...input, operationId }, digest);
+    expect(saved.kind).toBe('prepared');
+    if (saved.kind !== 'prepared') throw new Error('Expected prepared catalog choice');
+    expect(saved.requestScope.plan).toMatchObject({ regionId, minZoom: 8, maxZoom: 9 });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(saved.metadata, saved.styleJson);
+  });
+
+  it('keeps the catalog unavailable for stale boundaries, invalid regions or invalid limits', () => {
+    for (const invalid of [
+      null,
+      { ...release, boundaryPackVersion: 'old' },
+      { ...release, regions: [offer, offer] },
+      { ...release, regions: [{ ...offer, regionId: 'unknown' }] },
+      { ...release, regions: [{ ...offer, minZoom: 7 }] },
+      { ...release, rawStyle: ' '.repeat(65_537) },
+    ]) expect(readBackgroundMapCatalog(invalid)).toBeNull();
+  });
+
+  it('rejects a changed packaged document before writing the preparation record', async () => {
+    const catalog = readBackgroundMapCatalog({ ...release, rawTileJson: release.rawTileJson + '\n' });
+    const input = selectBackgroundMapCatalogRange(catalog, offer);
+    if (!input) throw new Error('Expected catalog choice for verification');
+    const prepare = vi.fn();
+    await expect(prepareBackgroundMapOperation({ prepare }, { ...input, operationId }, digest))
+      .rejects.toMatchObject({ reason: 'digest' });
+    expect(prepare).not.toHaveBeenCalled();
+  });
+});
 
 describe('preparing a background map operation', () => {
   const operationId = '9729af8d-20ac-42db-ae59-3773944d5530';
