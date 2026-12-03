@@ -10,6 +10,7 @@ import {
   prepareInstalledBackgroundMapPack,
   recoverInstalledBackgroundMapOperation,
   removeInstalledBackgroundMapPack,
+  removePreviousInstalledBackgroundMapPack,
   startInstalledBackgroundMapPack,
   stopInstalledBackgroundMapPack,
 } from '../src/services/backgroundMapRecovery.native';
@@ -48,6 +49,9 @@ const native = vi.hoisted(() => ({
   clearRemovedPack: vi.fn(),
   reservePackRemoval: vi.fn(),
   replacement: vi.fn(),
+  retired: vi.fn(),
+  reserveRetiredRemoval: vi.fn(),
+  clearRemovedRetired: vi.fn(),
   bindReplacementPack: vi.fn(),
   activateReplacement: vi.fn(),
   isCacheOnly: vi.fn(),
@@ -107,6 +111,9 @@ beforeEach(() => {
     clearRemovedPack: native.clearRemovedPack,
     reservePackRemoval: native.reservePackRemoval,
     replacement: native.replacement,
+    retired: native.retired,
+    reserveRetiredRemoval: native.reserveRetiredRemoval,
+    clearRemovedRetired: native.clearRemovedRetired,
     bindReplacementPack: native.bindReplacementPack,
     activateReplacement: native.activateReplacement,
   });
@@ -115,6 +122,32 @@ beforeEach(() => {
   native.bindReplacementPack.mockResolvedValue(true);
   native.get.mockReturnValue({ getPacks: native.getPacks, getPackStatus: native.getPackStatus });
   native.getPackStatus.mockResolvedValue(complete);
+});
+
+it('clears the previous record only when the SDK still shows the current pack and the previous pack is gone', async () => {
+  const nextId = '7800ff32-85b5-479a-a4bb-64929a6d5a80';
+  const next = createBackgroundMapPackMetadata(plan, { ...metadata, operationId: nextId });
+  const currentPack = { id: nextId, bounds: plan.bounds, metadata: JSON.stringify(next) };
+  const old = { metadata, packId: id, styleJson: '{"version":8,"name":"previous"}' };
+  const active = { metadata: next, packId: nextId, styleJson: '{"version":8,"name":"current"}' };
+  native.canStartPreparedPack.mockReturnValue(true);
+  native.current.mockResolvedValue(active);
+  native.styleForPack.mockResolvedValue(active);
+  native.retired.mockResolvedValue(old);
+  native.digestStyle.mockResolvedValue(metadata.localStyleSha256);
+  native.reserveRetiredRemoval.mockResolvedValue(true);
+  native.clearRemovedRetired.mockResolvedValue(true);
+  native.removeStoredPack.mockResolvedValue({ kind: 'removed', packId: id });
+  native.getPacks.mockResolvedValueOnce([pack, currentPack]).mockResolvedValueOnce([pack, currentPack])
+    .mockResolvedValueOnce([]);
+
+  await expect(removePreviousInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'conflict' });
+  expect(native.clearRemovedRetired).not.toHaveBeenCalled();
+
+  native.getPacks.mockResolvedValue([currentPack]);
+  native.removeStoredPack.mockResolvedValue({ kind: 'missing', packId: id });
+  await expect(removePreviousInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'removed', packId: id });
+  expect(native.clearRemovedRetired).toHaveBeenCalledExactlyOnceWith(active, old);
 });
 
 it('removes the selected pack only through the capable iOS bridge', async () => {

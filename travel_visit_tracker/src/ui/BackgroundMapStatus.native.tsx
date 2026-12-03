@@ -11,6 +11,7 @@ import {
   prepareInstalledBackgroundMapPack,
   recoverInstalledBackgroundMapOperation,
   removeInstalledBackgroundMapPack,
+  removePreviousInstalledBackgroundMapPack,
   startInstalledBackgroundMapPack,
   stopInstalledBackgroundMapPack,
 } from '../services/backgroundMapRecovery.native';
@@ -26,6 +27,7 @@ type PackAction =
   | { kind: 'prepare' | 'start'; replacement: boolean }
   | { kind: 'discard'; operationId: string }
   | { kind: 'remove'; packId: string; replacement: boolean }
+  | { kind: 'remove-previous'; packId: string }
   | { kind: 'stop'; packId: string };
 
 const actionMessages = {
@@ -48,6 +50,10 @@ const actionMessages = {
   remove: {
     unavailable: '지금은 저장한 지도를 삭제할 수 없습니다. 저장 상태를 다시 확인해 주세요.',
     failed: '지도 삭제가 끝났는지 확인하지 못했습니다. 저장 상태를 다시 확인해 주세요.',
+  },
+  'remove-previous': {
+    unavailable: '지금은 이전 지도 버전을 삭제할 수 없습니다. 저장 상태를 다시 확인해 주세요.',
+    failed: '이전 지도 삭제가 끝났는지 확인하지 못했습니다. 저장 상태를 다시 확인해 주세요.',
   },
 };
 
@@ -104,6 +110,7 @@ export function BackgroundMapStatus() {
   const pendingAction = useRef<PackAction['kind'] | null>(null);
   const candidate = 'replacement' in status ? status.replacement : undefined;
   const unboundOperationId = candidate?.unboundOperationId;
+  const previous = 'retired' in status ? status.retired : undefined;
   const download = candidate ?? status;
   const refresh = useCallback((showChecking = true) => {
     stopCheck.current?.();
@@ -129,15 +136,27 @@ export function BackgroundMapStatus() {
       setNotice(null);
       stopCheck.current?.();
       try {
-        const result = await (kind === 'discard'
-          ? discardUnboundInstalledBackgroundMapReplacement(action.operationId)
-          : kind === 'remove'
-            ? removeInstalledBackgroundMapPack(action.packId, replacement)
-            : kind === 'stop'
-              ? stopInstalledBackgroundMapPack(action.packId)
-              : kind === 'prepare'
-                ? prepareInstalledBackgroundMapPack(replacement)
-                : startInstalledBackgroundMapPack(replacement));
+        let result;
+        switch (action.kind) {
+          case 'discard':
+            result = await discardUnboundInstalledBackgroundMapReplacement(action.operationId);
+            break;
+          case 'remove-previous':
+            result = await removePreviousInstalledBackgroundMapPack(action.packId);
+            break;
+          case 'remove':
+            result = await removeInstalledBackgroundMapPack(action.packId, replacement);
+            break;
+          case 'stop':
+            result = await stopInstalledBackgroundMapPack(action.packId);
+            break;
+          case 'prepare':
+            result = await prepareInstalledBackgroundMapPack(replacement);
+            break;
+          case 'start':
+            result = await startInstalledBackgroundMapPack(replacement);
+            break;
+        }
         if (!focused.current) return;
         if (result.kind === 'prepared') {
           setNotice('지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
@@ -150,15 +169,18 @@ export function BackgroundMapStatus() {
         } else if (result.kind === 'discarded') {
           setNotice('새 지도 버전 준비를 취소했습니다. 기존 지도는 계속 볼 수 있습니다.');
         } else if (result.kind === 'removed') {
-          setNotice(replacement
-            ? '새 지도 버전의 저장 기록을 지웠습니다.'
-            : '오프라인 배경 지도의 저장 기록을 지웠습니다.');
+          const message = kind === 'remove-previous' ? '이전 지도 버전을 지웠습니다.'
+            : replacement ? '새 지도 버전의 저장 기록을 지웠습니다.'
+              : '오프라인 배경 지도의 저장 기록을 지웠습니다.';
+          setNotice(message);
         } else if (result.kind === 'reload-required') {
           setNotice(kind === 'discard'
             ? '새 버전의 저장 상태를 확인하려면 앱을 닫았다가 다시 열어 주세요.'
             : '지도 삭제 결과를 확인하려면 앱을 닫았다가 다시 열어 주세요.');
         } else if (kind === 'discard' && result.kind === 'conflict') {
           setNotice('새 버전의 저장 상태가 달라졌습니다. 아래 상태를 확인해 주세요.');
+        } else if (kind === 'remove-previous' && result.kind === 'conflict') {
+          setNotice(actionMessages[kind].failed);
         } else if (result.kind === 'unavailable' || result.kind === 'busy') {
           setNotice(actionMessages[kind].unavailable);
         }
@@ -212,6 +234,16 @@ export function BackgroundMapStatus() {
             {candidate.kind === 'complete'
               ? '저장한 새 지도 버전의 정보를 확인하고 있습니다.'
               : backgroundMapStatusMessage(candidate)}
+          </Text>
+        </View>
+      )}
+      {previous && (
+        <View>
+          <Text style={styles.heading}>이전 지도 버전</Text>
+          <Text style={styles.body} accessibilityLiveRegion="polite">
+            {previous.kind === 'complete'
+              ? '새 지도로 전환하기 전에 쓰던 버전입니다.'
+              : backgroundMapStatusMessage(previous)}
           </Text>
         </View>
       )}
@@ -271,7 +303,26 @@ export function BackgroundMapStatus() {
           )}
         />
       )}
-      {removable && canRemoveInstalledBackgroundMapPack() && (
+      {(previous?.kind === 'complete' || previous?.kind === 'missing-pack') && canRemoveInstalledBackgroundMapPack() && (
+        <Button
+          title={working === 'remove-previous' ? '삭제 중' : '이전 지도 버전 삭제'}
+          secondary
+          disabled={working !== null}
+          onPress={() => Alert.alert(
+            '이전 지도 버전을 삭제할까요?',
+            '현재 쓰는 지도와 방문 기록은 계속 사용할 수 있습니다.',
+            [
+              { text: '취소', style: 'cancel' },
+              {
+                text: '삭제',
+                style: 'destructive',
+                onPress: () => runPackAction({ kind: 'remove-previous', packId: previous.packId }),
+              },
+            ],
+          )}
+        />
+      )}
+      {!previous && removable && canRemoveInstalledBackgroundMapPack() && (
         <Button
           title={working === 'remove' ? '삭제 중' : candidate ? '새 지도 버전 취소' : '저장한 배경 지도 삭제'}
           secondary

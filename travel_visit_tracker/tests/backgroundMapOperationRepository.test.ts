@@ -19,6 +19,7 @@ import {
   prepareInactiveReplacementPack,
   publishBackgroundMapReplacement,
   replacementBackgroundMapStore,
+  retiredBackgroundMapStore,
 } from '../src/services/backgroundMapReplacement';
 import { BackgroundMapOperationRepository } from '../src/storage/backgroundMapOperationRepository';
 import type { SqlConnection, SqlValue } from '../src/storage/repository';
@@ -245,6 +246,49 @@ describe('saved background map operation', () => {
     expect(await repository.replacement()).toBeNull();
     expect(await repository.current()).toEqual({ metadata, packId });
     expect(await repository.styleForPack(packId)).toEqual({ metadata, styleJson: active.styleJson });
+  });
+
+  it('preserves the previous binding on publication and clears only that version after SDK confirmation', async () => {
+    const previous = { metadata, packId, styleJson: '{"version":8,"name":"old"}' };
+    const active = { metadata: replacementMetadata, packId: otherId, styleJson: '{"version":8,"name":"new"}' };
+    const activeSdk = { id: otherId, bounds: newerPlan.bounds, metadata: replacementMetadata };
+    let packs = [{ id: packId, bounds: plan.bounds, metadata }, activeSdk];
+    const listPacks = async () => packs;
+    const digestStyle = async () => metadata.localStyleSha256;
+    await repository.prepare(metadata, previous.styleJson);
+    await repository.bindPack(metadata, packId);
+    await repository.stageReplacement(previous, replacementMetadata, active.styleJson);
+    await repository.bindReplacementPack(previous, active, otherId);
+    expect(await publishBackgroundMapReplacement(repository, listPacks, async () => true)).toBe(true);
+    expect(await repository.retired()).toEqual(previous);
+    expect(await repository.stageReplacement(active, previous.metadata, previous.styleJson)).toBe(false);
+    expect(await repository.reservePackRemoval(active)).toBe(false);
+
+    await expect(removeBoundBackgroundMapPack(
+      retiredBackgroundMapStore(repository), otherId, listPacks, digestStyle, async () => {
+        throw new Error('a previous-version action must not delete the displayed pack');
+      },
+    )).resolves.toEqual({ kind: 'conflict' });
+    await expect(removeBoundBackgroundMapPack(
+      retiredBackgroundMapStore(repository), packId, listPacks, digestStyle, async (id, style, raw) => {
+        expect([id, style, raw]).toEqual([packId, previous.styleJson, JSON.stringify(metadata)]);
+        expect(await repository.retired()).toEqual({ ...previous, removalPending: true });
+        return { kind: 'reload-required' };
+      },
+    )).resolves.toEqual({ kind: 'reload-required' });
+
+    db.close();
+    db = new DatabaseSync(path);
+    repository = new BackgroundMapOperationRepository(adapter(db));
+    expect(await repository.retired()).toEqual({ ...previous, removalPending: true });
+    expect(await repository.reservePackRemoval(active)).toBe(false);
+    packs = [activeSdk];
+    await expect(removeBoundBackgroundMapPack(retiredBackgroundMapStore(repository), packId, listPacks, digestStyle,
+      async () => ({ kind: 'missing', packId }))).resolves.toEqual({ kind: 'removed', packId });
+    expect(await repository.retired()).toBeNull();
+    expect(await repository.current()).toEqual({ metadata: replacementMetadata, packId: otherId });
+    expect(await repository.styleForPack(otherId)).toEqual({ metadata: active.metadata, styleJson: active.styleJson });
+    expect(await repository.stageReplacement(active, previous.metadata, previous.styleJson)).toBe(true);
   });
 
   it('keeps the replacement when SDK creation or recovery wins the race with discard', async () => {

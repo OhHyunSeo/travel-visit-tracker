@@ -1,6 +1,6 @@
 import { NativeModules, Platform, TurboModuleRegistry, type TurboModule } from 'react-native';
 import { CryptoDigestAlgorithm, digest, digestStringAsync } from 'expo-crypto';
-import { backgroundMapUuid } from '../domain/backgroundMapPack';
+import { backgroundMapUuid, findBackgroundMapPack, readBackgroundMapPackMetadata } from '../domain/backgroundMapPack';
 import { getBackgroundMapOperationRepository } from '../storage/database';
 import type { BackgroundMapPackBinding } from '../storage/backgroundMapOperationRepository';
 import { loadSavedBackgroundMap } from './backgroundMapDisplay';
@@ -15,6 +15,7 @@ import {
   prepareInactiveReplacementPack,
   publishBackgroundMapReplacement,
   replacementBackgroundMapStore,
+  retiredBackgroundMapStore,
   stageBackgroundMapReplacement,
 } from './backgroundMapReplacement';
 
@@ -85,18 +86,44 @@ export function canRemoveInstalledBackgroundMapPack() {
   return typeof nativePackStart()?.removeStoredPack === 'function';
 }
 
-export async function removeInstalledBackgroundMapPack(packId: string, replacement = false) {
+export function removeInstalledBackgroundMapPack(packId: string, replacement = false) {
+  return removeInstalledIOSBackgroundMapPack(packId, replacement ? 'replacement' : 'active');
+}
+
+export function removePreviousInstalledBackgroundMapPack(packId: string) {
+  return removeInstalledIOSBackgroundMapPack(packId, 'previous');
+}
+
+async function removeInstalledIOSBackgroundMapPack(packId: string, target: 'active' | 'replacement' | 'previous') {
   const module = nativePackStart();
   const remove = module?.removeStoredPack;
   if (typeof remove !== 'function' || !backgroundMapUuid.test(packId))
     return { kind: 'unavailable' as const };
   const repository = await getBackgroundMapOperationRepository();
+  const store = target === 'replacement' ? replacementBackgroundMapStore(repository, true)
+    : target === 'previous' ? retiredBackgroundMapStore(repository) : repository;
   return removeBoundBackgroundMapPack(
-    replacement ? replacementBackgroundMapStore(repository, true) : repository,
+    store,
     packId,
     listNativePacks,
     (style) => digestStringAsync(CryptoDigestAlgorithm.SHA256, style),
-    (id, style, metadata) => remove.call(module, id, style, metadata),
+    async (id, style, metadata) => {
+      if (target !== 'previous') return remove.call(module, id, style, metadata);
+
+      // Never clear the previous record unless the current pack still appears in the SDK.
+      const active = await repository.current();
+      if (!active?.packId || active.packId === id ||
+          findBackgroundMapPack(await listNativePacks(), active.metadata, active.packId).kind !== 'found')
+        return { kind: 'conflict' };
+      const response = await remove.call(module, id, style, metadata);
+      if (!response || typeof response !== 'object' || !('kind' in response) ||
+          (response.kind !== 'removed' && response.kind !== 'missing')) return response;
+
+      const latest = await listNativePacks();
+      const previous = readBackgroundMapPackMetadata(JSON.parse(metadata));
+      return findBackgroundMapPack(latest, active.metadata, active.packId).kind === 'found' &&
+        findBackgroundMapPack(latest, previous, id).kind === 'missing' ? response : { kind: 'conflict' };
+    },
   );
 }
 
@@ -190,6 +217,14 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
             ...(candidate.kind === 'awaiting-pack' && saved.packId === null && !saved.removalPending
               ? { unboundOperationId: saved.metadata.operationId } : {}),
           },
+        };
+      }
+      const previous = await repository.retired();
+      if (previous) {
+        const retired = await recoverInstalledPack(retiredBackgroundMapStore(repository));
+        if (retired.kind !== 'idle') return {
+          ...displayed,
+          retired,
         };
       }
     } catch {

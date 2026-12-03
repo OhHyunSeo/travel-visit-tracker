@@ -20,6 +20,9 @@ const additionalColumns = {
   replacement_metadata: 'TEXT CHECK (length(replacement_metadata) <= 20000)',
   replacement_pack_id: 'TEXT CHECK (replacement_pack_id IS NULL OR length(replacement_pack_id) = 36)',
   replacement_style_json: `TEXT ${styleConstraint('replacement_style_json')}`,
+  retired_metadata: 'TEXT CHECK (length(retired_metadata) <= 20000)',
+  retired_pack_id: 'TEXT CHECK (retired_pack_id IS NULL OR length(retired_pack_id) = 36)',
+  retired_style_json: `TEXT ${styleConstraint('retired_style_json')}`,
   removal_pending: 'INTEGER NOT NULL DEFAULT 0 CHECK (removal_pending IN (0,1))',
 };
 
@@ -33,6 +36,8 @@ type BackgroundMapReplacement = Omit<BackgroundMapPackBinding, 'packId'> & {
   packId: string | null;
   removalPending?: true;
 };
+
+type RetiredBackgroundMap = BackgroundMapPackBinding & { removalPending?: true };
 
 function bindingParameters({ metadata, packId, styleJson }: BackgroundMapPackBinding) {
   return [JSON.stringify(readBackgroundMapPackMetadata(metadata)), packId, styleJson] as const;
@@ -151,6 +156,25 @@ export class BackgroundMapOperationRepository {
     };
   }
 
+  async retired(): Promise<RetiredBackgroundMap | null> {
+    const row = await this.db.first<{
+      metadata: string; packId: string | null; styleJson: string | null; removalPending: number;
+    }>(
+      `SELECT retired_metadata AS metadata, retired_pack_id AS packId,
+              retired_style_json AS styleJson, removal_pending AS removalPending
+       FROM background_map_operation WHERE slot=1 AND retired_metadata IS NOT NULL`,
+    );
+    if (!row) return null;
+    if (!row.styleJson || !row.packId || !backgroundMapUuid.test(row.packId))
+      throw new Error('Invalid previous background map');
+    return {
+      packId: row.packId,
+      styleJson: row.styleJson,
+      metadata: readBackgroundMapPackMetadata(JSON.parse(row.metadata)),
+      ...(row.removalPending === 1 ? { removalPending: true as const } : {}),
+    };
+  }
+
   async stageReplacement(
     active: BackgroundMapPackBinding,
     metadata: BackgroundMapPackMetadata,
@@ -172,7 +196,7 @@ export class BackgroundMapOperationRepository {
     const result = await this.db.run(
       `UPDATE background_map_operation SET replacement_metadata=?, replacement_style_json=?
        WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?
-       AND replacement_metadata IS NULL AND removal_pending=0`,
+       AND replacement_metadata IS NULL AND retired_metadata IS NULL AND removal_pending=0`,
       saved,
       styleJson,
       ...bindingParameters(active),
@@ -221,11 +245,13 @@ export class BackgroundMapOperationRepository {
     active: BackgroundMapPackBinding,
     replacement: BackgroundMapPackBinding,
   ): Promise<boolean> {
+    if (active.packId === replacement.packId) return false;
     const result = await this.db.run(
       `UPDATE background_map_operation
-       SET metadata=replacement_metadata, pack_id=replacement_pack_id, style_json=replacement_style_json,
+       SET retired_metadata=metadata, retired_pack_id=pack_id, retired_style_json=style_json,
+           metadata=replacement_metadata, pack_id=replacement_pack_id, style_json=replacement_style_json,
            replacement_metadata=NULL, replacement_pack_id=NULL, replacement_style_json=NULL
-       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND removal_pending=0
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND removal_pending=0 AND retired_metadata IS NULL
        AND replacement_metadata=? AND replacement_pack_id=? AND replacement_style_json=?`,
       ...bindingParameters(active),
       ...bindingParameters(replacement),
@@ -236,7 +262,8 @@ export class BackgroundMapOperationRepository {
   async reservePackRemoval(binding: BackgroundMapPackBinding): Promise<boolean> {
     const result = await this.db.run(
       `UPDATE background_map_operation SET removal_pending=1
-       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND replacement_metadata IS NULL`,
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?
+       AND replacement_metadata IS NULL AND retired_metadata IS NULL`,
       ...bindingParameters(binding),
     );
     return result.changes === 1;
@@ -271,6 +298,31 @@ export class BackgroundMapOperationRepository {
     return result.changes === 1;
   }
 
+  async reserveRetiredRemoval(active: BackgroundMapPackBinding, previous: BackgroundMapPackBinding) {
+    if (active.packId === previous.packId) return false;
+    const result = await this.db.run(
+      `UPDATE background_map_operation SET removal_pending=1
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND replacement_metadata IS NULL
+       AND retired_metadata=? AND retired_pack_id=? AND retired_style_json=?`,
+      ...bindingParameters(active),
+      ...bindingParameters(previous),
+    );
+    return result.changes === 1;
+  }
+
+  async clearRemovedRetired(active: BackgroundMapPackBinding, previous: BackgroundMapPackBinding) {
+    if (active.packId === previous.packId) return false;
+    const result = await this.db.run(
+      `UPDATE background_map_operation
+       SET retired_metadata=NULL, retired_pack_id=NULL, retired_style_json=NULL, removal_pending=0
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND removal_pending=1 AND replacement_metadata IS NULL
+       AND retired_metadata=? AND retired_pack_id=? AND retired_style_json=?`,
+      ...bindingParameters(active),
+      ...bindingParameters(previous),
+    );
+    return result.changes === 1;
+  }
+
   async clearRemovedPack(
     expected: BackgroundMapPackMetadata,
     packId: string,
@@ -281,7 +333,7 @@ export class BackgroundMapOperationRepository {
     const result = await this.db.run(
       `DELETE FROM background_map_operation
        WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?
-       AND replacement_metadata IS NULL AND removal_pending=1`,
+       AND replacement_metadata IS NULL AND retired_metadata IS NULL AND removal_pending=1`,
       saved,
       packId,
       styleJson,

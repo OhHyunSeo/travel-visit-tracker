@@ -23,7 +23,7 @@ async function changeUnboundReplacement<T>(store: Store, change: () => Promise<T
   }
 }
 
-async function readActive(store: Store): Promise<BackgroundMapPackBinding | null> {
+async function readActive(store: Pick<Store, 'current' | 'styleForPack'>): Promise<BackgroundMapPackBinding | null> {
   const active = await store.current();
   if (!active?.packId) return null;
   const saved = await store.styleForPack(active.packId);
@@ -86,6 +86,30 @@ export function replacementBackgroundMapStore(store: Store, includePendingRemova
     async clearRemovedPack(metadata: BackgroundMapPackBinding['metadata'], packId: string, styleJson: string) {
       const active = await readActive(store);
       return !!active && store.clearRemovedReplacement(active, { metadata, packId, styleJson });
+    },
+  };
+}
+
+/** Limit the existing pack removal path to the previous version's exact binding. */
+export function retiredBackgroundMapStore(store: Pick<BackgroundMapOperationRepository,
+  'current' | 'styleForPack' | 'retired' | 'reserveRetiredRemoval' | 'clearRemovedRetired'>) {
+  return {
+    current: () => store.retired(),
+    async styleForPack(packId: string) {
+      const previous = await store.retired();
+      return previous?.packId === packId ? previous : null;
+    },
+    async bindPack(metadata: BackgroundMapPackBinding['metadata'], packId: string) {
+      const previous = await store.retired();
+      return previous?.packId === packId && JSON.stringify(previous.metadata) === JSON.stringify(metadata);
+    },
+    async reservePackRemoval(previous: BackgroundMapPackBinding) {
+      const active = await readActive(store);
+      return !!active && store.reserveRetiredRemoval(active, previous);
+    },
+    async clearRemovedPack(metadata: BackgroundMapPackBinding['metadata'], packId: string, styleJson: string) {
+      const active = await readActive(store);
+      return !!active && store.clearRemovedRetired(active, { metadata, packId, styleJson });
     },
   };
 }
