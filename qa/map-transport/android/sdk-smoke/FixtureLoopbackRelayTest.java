@@ -177,14 +177,17 @@ public final class FixtureLoopbackRelayTest {
           relay.get(3, TimeUnit.SECONDS);
           throw new AssertionError("a failed connection counted as successful relay completion");
         } catch (ExecutionException expected) {
-          Throwable failure = expected.getCause();
-          while (failure != null && !(failure instanceof SocketException)) failure = failure.getCause();
-          require(failure != null && failure.getMessage().contains("reset") && listener.isClosed(),
+          require(causedByReset(expected) && listener.isClosed(),
               "the aggregate result retains the reset after the healthy exchanges finish");
         }
       }
     }
     System.out.println("Fixture relay PASS: two healthy exchanges completed independently of a reset");
+  }
+
+  private static boolean causedByReset(Throwable failure) {
+    while (failure != null && !(failure instanceof SocketException)) failure = failure.getCause();
+    return failure != null && String.valueOf(failure.getMessage()).contains("reset");
   }
 
   private static void exchange(Socket client, Socket upstream, int request) throws IOException {
@@ -198,6 +201,52 @@ public final class FixtureLoopbackRelayTest {
     upstream.shutdownOutput();
     require(client.getInputStream().read() == request + 1 && client.getInputStream().read() == -1,
         "healthy response and EOF crossed the relay");
+  }
+
+  private static void clientClosesAfterUpstreamEof(ExecutorService work, boolean reset) throws Exception {
+    String outcome = reset ? "reset" : "normal";
+    System.out.println("Fixture server-first close control: " + outcome);
+    byte[] request = new byte[527];
+    byte[] response = new byte[1928];
+    Arrays.fill(request, (byte) 73);
+    Arrays.fill(response, (byte) 79);
+    try (ServerSocket listener = listen(); ServerSocket target = listen()) {
+      int port = listener.getLocalPort();
+      Future<Integer> relay = work.submit(() -> FixtureLoopbackRelay.relayThree(listener,
+          (InetSocketAddress) target.getLocalSocketAddress(), System.nanoTime() + TimeUnit.SECONDS.toNanos(8)));
+      try (Socket first = new Socket("127.0.0.1", port); Socket firstUpstream = target.accept();
+           Socket second = new Socket("127.0.0.1", port); Socket secondUpstream = target.accept();
+           Socket third = new Socket("127.0.0.1", port); Socket thirdUpstream = target.accept()) {
+        first.setSoTimeout(2_000);
+        firstUpstream.setSoTimeout(2_000);
+        first.getOutputStream().write(request);
+        require(Arrays.equals(firstUpstream.getInputStream().readNBytes(request.length), request),
+            "the upstream received the complete request before sending the response");
+        firstUpstream.getOutputStream().write(response);
+        firstUpstream.shutdownOutput();
+        require(Arrays.equals(first.getInputStream().readNBytes(response.length), response)
+                && first.getInputStream().read() == -1,
+            "the client received the complete response and upstream EOF before closing");
+        if (reset) {
+          first.setSoLinger(true, 0);
+          first.close();
+        } else {
+          first.shutdownOutput();
+          require(firstUpstream.getInputStream().read() == -1, "client EOF crossed the relay");
+        }
+        exchange(second, secondUpstream, 87);
+        exchange(third, thirdUpstream, 91);
+        try {
+          int forwarded = relay.get(3, TimeUnit.SECONDS);
+          require(!reset && forwarded == request.length + response.length + 4,
+              "only the normal dual EOF completes the aggregate relay");
+        } catch (ExecutionException error) {
+          if (!reset || !causedByReset(error)) throw error;
+        }
+        require(listener.isClosed(), "the relay closed its listener after the outcome");
+      }
+    }
+    System.out.println("Fixture relay PASS: complete response and server EOF before client " + outcome);
   }
 
   private static void truncatedResponseReset(ExecutorService work) throws Exception {
@@ -264,6 +313,8 @@ public final class FixtureLoopbackRelayTest {
       resetDoesNotCancelPeers(work);
       truncatedResponseReset(work);
       outputDisconnectedAfterResponse(work);
+      clientClosesAfterUpstreamEof(work, false);
+      clientClosesAfterUpstreamEof(work, true);
     } finally {
       work.shutdownNow();
       require(work.awaitTermination(3, TimeUnit.SECONDS), "host test executor exits");
