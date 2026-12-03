@@ -177,6 +177,9 @@ export function BackgroundMapStatus() {
             break;
         }
         if (!focused.current) return;
+        if (kind === 'remove' && result.kind === 'conflict') {
+          setNotice(actionMessages.remove.failed);
+        }
         if (result.kind === 'prepared') {
           setNotice(kind === 'reviewed-region' || kind === 'reviewed-update'
             ? '지도 저장 범위를 선택했습니다. 이어서 지도 팩을 준비할 수 있습니다.'
@@ -235,7 +238,7 @@ export function BackgroundMapStatus() {
   const removable =
     download.kind === 'complete' ||
     download.kind === 'missing-pack' ||
-    (download.kind === 'incomplete' && !download.downloading);
+    (download.kind === 'incomplete' && (!download.downloading || candidate?.removalPending));
 
   return (
     <View style={styles.card}>
@@ -354,7 +357,7 @@ export function BackgroundMapStatus() {
           )}
         />
       )}
-      {!previous && removable && canRemoveInstalledBackgroundMapPack() && (
+      {!previous && removable && canRemoveInstalledBackgroundMapPack(candidate !== undefined) && (
         <Button
           title={working === 'remove' ? '삭제 중' : candidate ? '새 지도 버전 취소' : '저장한 배경 지도 삭제'}
           secondary

@@ -26,6 +26,7 @@ import {
 interface NativeOfflineMaps extends TurboModule {
   getPacks(): Promise<unknown>;
   getPackStatus(id: string): Promise<unknown>;
+  deletePack?(id: string): Promise<unknown>;
 }
 
 const reviewedCatalog = readBackgroundMapCatalog(reviewedRelease);
@@ -93,11 +94,60 @@ export async function stopInstalledBackgroundMapPack(packId: string) {
   return { kind: 'unavailable' as const };
 }
 
-export function canRemoveInstalledBackgroundMapPack() {
+function androidCandidateDelete() {
+  if (Platform.OS !== 'android') return undefined;
+  const module = TurboModuleRegistry.get<NativeOfflineMaps>('MLRNOfflineModule');
+  const deletePack = module?.deletePack;
+  return typeof module?.getPacks === 'function' && typeof deletePack === 'function'
+    ? (id: string) => deletePack.call(module, id)
+    : undefined;
+}
+
+let removingAndroidCandidate = false;
+
+export function canRemoveInstalledBackgroundMapPack(replacement = false) {
+  if (Platform.OS === 'android') return replacement && androidCandidateDelete() !== undefined;
   return typeof nativePackStart()?.removeStoredPack === 'function';
 }
 
-export function removeInstalledBackgroundMapPack(packId: string, replacement = false) {
+export async function removeInstalledBackgroundMapPack(packId: string, replacement = false) {
+  if (!backgroundMapUuid.test(packId)) return { kind: 'unavailable' as const };
+  if (Platform.OS === 'android') {
+    const deletePack = replacement ? androidCandidateDelete() : undefined;
+    if (!deletePack) return { kind: 'unavailable' as const };
+    if (removingAndroidCandidate) return { kind: 'busy' as const };
+    removingAndroidCandidate = true;
+    try {
+      const repository = await getBackgroundMapOperationRepository();
+      return await removeBoundBackgroundMapPack(
+        replacementBackgroundMapStore(repository, true),
+        packId,
+        listNativePacks,
+        (style) => digestStringAsync(CryptoDigestAlgorithm.SHA256, style),
+        async (id, _style, metadataJSON) => {
+          // The SDK can resolve deletion even if the ID was absent. Use fresh lists after reservation.
+          const active = await repository.current();
+          if (!active?.packId || active.packId === id) return { kind: 'conflict' };
+          const metadata = readBackgroundMapPackMetadata(JSON.parse(metadataJSON));
+          const before = await listNativePacks();
+          if (findBackgroundMapPack(before, active.metadata, active.packId).kind !== 'found')
+            return { kind: 'conflict' };
+          const match = findBackgroundMapPack(before, metadata, id);
+          if (match.kind === 'conflict') return match;
+          if (match.kind === 'missing') return { kind: 'missing', packId: id };
+          await deletePack(id);
+          const after = await listNativePacks();
+          return findBackgroundMapPack(after, metadata, id).kind === 'missing' &&
+            findBackgroundMapPack(after, active.metadata, active.packId).kind === 'found'
+            ? { kind: 'removed', packId: id }
+            : { kind: 'conflict' };
+        },
+      );
+    } finally {
+      removingAndroidCandidate = false;
+    }
+  }
+
   return removeInstalledIOSBackgroundMapPack(packId, replacement ? 'replacement' : 'active');
 }
 
@@ -106,10 +156,10 @@ export function removePreviousInstalledBackgroundMapPack(packId: string) {
 }
 
 async function removeInstalledIOSBackgroundMapPack(packId: string, target: 'active' | 'replacement' | 'previous') {
+  if (!backgroundMapUuid.test(packId)) return { kind: 'unavailable' as const };
   const module = nativePackStart();
   const remove = module?.removeStoredPack;
-  if (typeof remove !== 'function' || !backgroundMapUuid.test(packId))
-    return { kind: 'unavailable' as const };
+  if (typeof remove !== 'function') return { kind: 'unavailable' as const };
   const repository = await getBackgroundMapOperationRepository();
   const store = target === 'replacement' ? replacementBackgroundMapStore(repository, true)
     : target === 'previous' ? retiredBackgroundMapStore(repository) : repository;
@@ -244,10 +294,11 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
       (binding) => inspectCompletedInstalledBackgroundMap(binding, true)).catch(() => false);
   }
   const displayed = await recoverInstalledPack(repository);
-  if (includeReplacement && replacementEnabled && displayed.kind !== 'idle') {
+  if (includeReplacement && displayed.kind !== 'idle' &&
+      (replacementEnabled || androidCandidateDelete() !== undefined)) {
     try {
       const saved = await repository.replacement();
-      if (saved) {
+      if (saved && (replacementEnabled || saved.packId)) {
         const candidate = await recoverInstalledPack(replacementBackgroundMapStore(repository, true));
         if (candidate.kind !== 'idle') return {
           ...displayed,
@@ -259,7 +310,7 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
           },
         };
       }
-      const previous = await repository.retired();
+      const previous = replacementEnabled ? await repository.retired() : null;
       if (previous) {
         const retired = await recoverInstalledPack(retiredBackgroundMapStore(repository));
         if (retired.kind !== 'idle') return {
