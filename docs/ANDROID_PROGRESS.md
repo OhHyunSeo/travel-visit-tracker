@@ -2,6 +2,24 @@
 
 마지막 갱신: 2026-12-03, Asia/Seoul.
 
+## 12월 3일 P3-02·03 후속 Android 저장 팩 API와 저장 경계 확인
+
+설치된 MapLibre React Native 11.5.0의 Android `MLRNOfflineModule.kt`, MapLibre Android 13.6.1의 설치 AAR 클래스, 공통 소스 `d71916c`와 양쪽 체크리스트를 읽기 전용으로 대조했습니다.
+
+| 항목 | Android에 설치된 API와 판정 |
+| --- | --- |
+| 목록 | `MLRNOfflineModule.getPacks()` → SDK `OfflineManager.listOfflineRegions()`입니다. 앱에 보이는 팩 ID는 지역 메타데이터의 UUID이고 SDK SQLite의 `regions.id`는 별도 정수입니다. JS `OfflineManager.getPacks()`는 초기 목록을 보관하므로 재대조는 공통 서비스와 같이 네이티브 목록을 새로 읽습니다. |
+| 완료 | `getPackStatus(id)` → 같은 메타데이터 ID의 `OfflineRegion.getStatus()`입니다. 브리지는 SDK `status.isComplete`에서만 `complete`를 반환합니다. 공통 서비스는 일치하는 ID, 알려진 양의 필요 리소스 수, 완료 리소스 수와 양의 타일 수까지 확인합니다. |
+| 개별 삭제 | `MLRNOfflineModule.deletePack(id)`는 해당 지역을 `STATE_INACTIVE`로 바꾼 뒤 `OfflineRegion.delete()` 콜백을 기다립니다. 찾지 못한 ID도 성공 값과 같은 `null`로 끝날 수 있으므로, 콜백만으로 삭제를 확정할 수 없습니다. 공용 리소스를 즉시 같은 용량만큼 확보한다고 볼 근거도 없습니다. |
+
+기존 Android 합성 수집의 SDK `files/mbgl-offline.db`는 `regions`의 정의·메타데이터와 `region_resources`/`region_tiles`의 링크, `resources`/`tiles`의 실제 저장 내용을 사용했습니다. Expo `trip-painting-background-maps-v1.db`의 `background_map_operation`은 팩 UUID·작업 메타데이터·로컬 스타일과 후보 필드를 기록하는 앱 저장소입니다. SDK 지역을 지운 뒤 앱 기록까지 처리하려면 두 저장소를 별도로 확인해야 합니다. `resetDatabase`, 전체 캐시 정리와 방문 DB는 개별 팩 삭제 경로 밖입니다.
+
+**다음 안전한 통합 지점**은 `backgroundMapRecovery.native.ts`의 네이티브 목록·상태 대조와 `removeBoundBackgroundMapPack`의 바인딩 검증 사이에 Android 전용 삭제 연결을 두는 것입니다. 제품의 `removeInstalledBackgroundMapPack`은 현재 iOS 전용 `nativePackStart()`와 `removeStoredPack`을 사용합니다. Android의 `TripPaintingOfflineMaps`는 캐시 전용 상태를 제공하고 이 삭제 연결을 제공하지 않습니다. 후보 UUID·메타데이터·경계·스타일 해시를 다시 대조해 활성 팩과 구분한 뒤 개별 네이티브 삭제를 요청하고, 새 네이티브 목록에서 그 후보만 빠진 것을 확인한 뒤 후보 기록을 정리하는 순서를 다음 통합 검사로 남겼습니다. 합성 팩 두 개를 써서 활성 팩 및 방문 기록 유지와 재실행을 확인할 수 있습니다.
+
+공통 체크리스트 P3-03의 선택 팩 삭제는 iOS 시험 결과입니다. Android P3-02의 합성 두 타일 저장과 재실행 증거는 기존 범위이며, 이번 Android 작업은 소스 확인만 했습니다. 후보 적용·취소 구현과 삭제 호출, 새 시험 앱·AVD, 시작 위치·189px는 미실행입니다.
+
+Mac 가용 공간은 시작·저장 시 약 70GiB였습니다. 공유 5시간 잔여는 시작 17%, 저장 직전 6%였습니다. 이번 기록만 로컬에 저장하고 추가 시험과 푸시를 중지합니다.
+
 ## 12월 3일 P3-02 후속 서버 EOF 뒤 정상 종료와 리셋의 호스트 대조
 
 `cc18e28`에서 기존 중계를 바꾸지 않고 호스트 합성 TCP 대조를 추가했습니다. 두 조건 모두 요청 527바이트와 응답 1,928바이트를 양쪽에서 전부 읽고, 서버 방향 EOF가 앱 쪽으로 전달된 것을 확인했습니다. 그 뒤 앱 쪽을 정상 반닫기하거나 테스트 코드로 리셋했습니다. 정상 조건은 연결 1·2·3이 모두 완료됐습니다. 리셋 조건은 연결 2·3이 완료됐고 연결 1의 앱 방향 읽기 리셋이 중계 자체 닫기 전에 기록됐으며 전체 완료는 실패했습니다. 응답이 모두 전달돼도 리셋은 날 수 있으며 전달 바이트만으로 전체 중계 완료를 판정할 수 없습니다.
