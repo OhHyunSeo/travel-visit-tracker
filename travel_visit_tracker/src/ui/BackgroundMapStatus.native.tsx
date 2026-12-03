@@ -125,6 +125,7 @@ export function BackgroundMapStatus() {
   const unboundOperationId = candidate?.unboundOperationId;
   const previous = 'retired' in status ? status.retired : undefined;
   const download = candidate ?? status;
+  const preview = 'planPreview' in download ? download.planPreview : undefined;
   const refresh = useCallback((showChecking = true) => {
     stopCheck.current?.();
     stopCheck.current = checkBackgroundMapStatus(setStatus, showChecking);
@@ -272,6 +273,16 @@ export function BackgroundMapStatus() {
         <Text style={styles.body} accessibilityLiveRegion="polite">
           {notice}
         </Text>
+      )}
+      {preview && (
+        <View>
+          <Text style={styles.body}>
+            {preview.name} · 확대 단계 {preview.minZoom === preview.maxZoom ? preview.minZoom : `${preview.minZoom}–${preview.maxZoom}`}
+          </Text>
+          <Text style={styles.body}>
+            예상 타일 {preview.estimatedTileCount.toLocaleString('ko-KR')}개 · 다운로드 한도 {preview.maxBodyBytes / 1_000_000}MB
+          </Text>
+        </View>
       )}
       {status.kind === 'idle' && (
         <ReviewedMapPicker disabled={working !== null} prepare={(range) => runPackAction({ kind: 'reviewed-region', range })} />

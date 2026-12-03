@@ -150,6 +150,18 @@ it('clears the previous record only when the SDK still shows the current pack an
   expect(native.clearRemovedRetired).toHaveBeenCalledExactlyOnceWith(active, old);
 });
 
+it('previews the saved range only in the capable settings flow before a pack starts', async () => {
+  native.getPacks.mockResolvedValue([]);
+  await expect(recoverInstalledBackgroundMapOperation(true)).resolves.toEqual({ kind: 'awaiting-pack' });
+  native.canStartPreparedPack.mockReturnValue(true);
+  await expect(recoverInstalledBackgroundMapOperation()).resolves.toEqual({ kind: 'awaiting-pack' });
+  await expect(recoverInstalledBackgroundMapOperation(true)).resolves.toEqual({
+    kind: 'awaiting-pack',
+    planPreview: { name: regions[0].name, minZoom: plan.minZoom, maxZoom: plan.maxZoom,
+      estimatedTileCount: plan.estimatedTileCount, maxBodyBytes: 50_000_000 },
+  });
+});
+
 it('removes the selected pack only through the capable iOS bridge', async () => {
   expect(canRemoveInstalledBackgroundMapPack()).toBe(false);
   await expect(removeInstalledBackgroundMapPack(id)).resolves.toEqual({ kind: 'unavailable' });

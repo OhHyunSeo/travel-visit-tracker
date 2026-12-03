@@ -1,11 +1,12 @@
 import { NativeModules, Platform, TurboModuleRegistry, type TurboModule } from 'react-native';
 import { CryptoDigestAlgorithm, digest, digestStringAsync, randomUUID } from 'expo-crypto';
 import reviewedRelease from '../data/reviewed-background-map.json';
+import { regionById } from '../data/regions';
 import { readBackgroundMapCatalog, selectBackgroundMapCatalogRange } from '../domain/backgroundMapCatalog';
 import { backgroundMapUuid, findBackgroundMapPack, readBackgroundMapPackMetadata } from '../domain/backgroundMapPack';
-import { readBackgroundMapPlan } from '../domain/backgroundMapPlan';
+import { backgroundMapPolicy, readBackgroundMapPlan } from '../domain/backgroundMapPlan';
 import { getBackgroundMapOperationRepository } from '../storage/database';
-import type { BackgroundMapOperation, BackgroundMapPackBinding } from '../storage/backgroundMapOperationRepository';
+import type { BackgroundMapOperation, BackgroundMapOperationRepository, BackgroundMapPackBinding } from '../storage/backgroundMapOperationRepository';
 import { loadSavedBackgroundMap } from './backgroundMapDisplay';
 import {
   prepareInactiveBackgroundMapPack,
@@ -245,14 +246,16 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
   }
   const displayed = await recoverInstalledPack(repository);
   if (includeReplacement && replacementEnabled && displayed.kind !== 'idle') {
+    const settings = await withSavedMapPreview(repository, displayed);
     try {
       const saved = await repository.replacement();
       if (saved) {
-        const candidate = await recoverInstalledPack(replacementBackgroundMapStore(repository, true));
+        const replacementStore = replacementBackgroundMapStore(repository, true);
+        const candidate = await recoverInstalledPack(replacementStore);
         if (candidate.kind !== 'idle') return {
-          ...displayed,
+          ...settings,
           replacement: {
-            ...candidate,
+            ...await withSavedMapPreview(replacementStore, candidate),
             ...(saved.removalPending ? { removalPending: true as const } : {}),
             ...(candidate.kind === 'awaiting-pack' && saved.packId === null && !saved.removalPending
               ? { unboundOperationId: saved.metadata.operationId } : {}),
@@ -263,18 +266,19 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
       if (previous) {
         const retired = await recoverInstalledPack(retiredBackgroundMapStore(repository));
         if (retired.kind !== 'idle') return {
-          ...displayed,
+          ...settings,
           retired,
         };
       }
       if (displayed.kind === 'complete' && reviewedCatalog && canPrepareInstalledBackgroundMapPack()) {
         const active = await repository.current();
         if (active?.packId === displayed.packId && reviewedUpdate(active))
-          return { ...displayed, reviewedUpdateAvailable: true as const };
+          return { ...settings, reviewedUpdateAvailable: true as const };
       }
     } catch {
       // The active map's status is independent of its replacement.
     }
+    return settings;
   }
   return displayed;
 }
@@ -282,6 +286,26 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
 async function recoverInstalledPack(store: Parameters<typeof recoverBackgroundMapOperation>[0]) {
   const result = await recoverBackgroundMapOperation(store, listNativePacks);
   return result.kind === 'found' ? readInstalledPackStatus(result.packId) : result;
+}
+
+async function withSavedMapPreview(
+  store: Pick<BackgroundMapOperationRepository, 'current'>,
+  status: Awaited<ReturnType<typeof recoverInstalledPack>>,
+) {
+  if (status.kind !== 'awaiting-pack' && (status.kind !== 'incomplete' || status.downloading)) return status;
+  try {
+    const saved = await store.current();
+    if (!saved || saved.packId !== (status.kind === 'awaiting-pack' ? null : status.packId)) return status;
+    const { regionId, minZoom, maxZoom, estimatedTileCount } = readBackgroundMapPlan(saved.metadata.plan);
+    const region = regionById.get(regionId);
+    if (!region) return status;
+    return {
+      ...status,
+      planPreview: { name: region.name, minZoom, maxZoom, estimatedTileCount, maxBodyBytes: backgroundMapPolicy.maxBodyBytes },
+    };
+  } catch {
+    return status;
+  }
 }
 
 async function inspectCompletedInstalledBackgroundMap(binding: BackgroundMapPackBinding, requireAlias: boolean) {
