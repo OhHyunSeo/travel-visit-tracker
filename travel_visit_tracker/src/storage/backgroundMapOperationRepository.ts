@@ -29,7 +29,10 @@ export type BackgroundMapPackBinding = Readonly<{
   styleJson: string;
 }>;
 
-type BackgroundMapReplacement = Omit<BackgroundMapPackBinding, 'packId'> & { packId: string | null };
+type BackgroundMapReplacement = Omit<BackgroundMapPackBinding, 'packId'> & {
+  packId: string | null;
+  removalPending?: true;
+};
 
 function bindingParameters({ metadata, packId, styleJson }: BackgroundMapPackBinding) {
   return [JSON.stringify(readBackgroundMapPackMetadata(metadata)), packId, styleJson] as const;
@@ -130,14 +133,22 @@ export class BackgroundMapOperationRepository {
   }
 
   async replacement(): Promise<BackgroundMapReplacement | null> {
-    const row = await this.db.first<{ metadata: string; packId: string | null; styleJson: string | null }>(
-      `SELECT replacement_metadata AS metadata, replacement_pack_id AS packId, replacement_style_json AS styleJson
+    const row = await this.db.first<{
+      metadata: string; packId: string | null; styleJson: string | null; removalPending: number;
+    }>(
+      `SELECT replacement_metadata AS metadata, replacement_pack_id AS packId,
+              replacement_style_json AS styleJson, removal_pending AS removalPending
        FROM background_map_operation WHERE slot=1 AND replacement_metadata IS NOT NULL`,
     );
     if (!row) return null;
     if (!row.styleJson || (row.packId !== null && !backgroundMapUuid.test(row.packId)))
       throw new Error('Invalid saved replacement background map');
-    return { ...row, styleJson: row.styleJson, metadata: readBackgroundMapPackMetadata(JSON.parse(row.metadata)) };
+    return {
+      packId: row.packId,
+      styleJson: row.styleJson,
+      metadata: readBackgroundMapPackMetadata(JSON.parse(row.metadata)),
+      ...(row.removalPending === 1 ? { removalPending: true as const } : {}),
+    };
   }
 
   async stageReplacement(
@@ -211,6 +222,35 @@ export class BackgroundMapOperationRepository {
       `UPDATE background_map_operation SET removal_pending=1
        WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND replacement_metadata IS NULL`,
       ...bindingParameters(binding),
+    );
+    return result.changes === 1;
+  }
+
+  async reserveReplacementRemoval(
+    active: BackgroundMapPackBinding,
+    replacement: BackgroundMapPackBinding,
+  ): Promise<boolean> {
+    const result = await this.db.run(
+      `UPDATE background_map_operation SET removal_pending=1
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=?
+       AND replacement_metadata=? AND replacement_pack_id=? AND replacement_style_json=?`,
+      ...bindingParameters(active),
+      ...bindingParameters(replacement),
+    );
+    return result.changes === 1;
+  }
+
+  async clearRemovedReplacement(
+    active: BackgroundMapPackBinding,
+    replacement: BackgroundMapPackBinding,
+  ): Promise<boolean> {
+    const result = await this.db.run(
+      `UPDATE background_map_operation
+       SET replacement_metadata=NULL, replacement_pack_id=NULL, replacement_style_json=NULL, removal_pending=0
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND removal_pending=1
+       AND replacement_metadata=? AND replacement_pack_id=? AND replacement_style_json=?`,
+      ...bindingParameters(active),
+      ...bindingParameters(replacement),
     );
     return result.changes === 1;
   }

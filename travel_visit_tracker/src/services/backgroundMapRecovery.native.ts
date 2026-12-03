@@ -82,14 +82,14 @@ export function canRemoveInstalledBackgroundMapPack() {
   return typeof nativePackStart()?.removeStoredPack === 'function';
 }
 
-export async function removeInstalledBackgroundMapPack(packId: string) {
+export async function removeInstalledBackgroundMapPack(packId: string, replacement = false) {
   const module = nativePackStart();
   const remove = module?.removeStoredPack;
   if (typeof remove !== 'function' || !backgroundMapUuid.test(packId))
     return { kind: 'unavailable' as const };
   const repository = await getBackgroundMapOperationRepository();
   return removeBoundBackgroundMapPack(
-    repository,
+    replacement ? replacementBackgroundMapStore(repository, true) : repository,
     packId,
     listNativePacks,
     (style) => digestStringAsync(CryptoDigestAlgorithm.SHA256, style),
@@ -162,9 +162,22 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
       (binding) => inspectCompletedInstalledBackgroundMap(binding, true)).catch(() => false);
   }
   const displayed = await recoverInstalledPack(repository);
-  if (includeReplacement && replacementEnabled && displayed.kind === 'complete') {
-    const candidate = await recoverInstalledPack(replacementBackgroundMapStore(repository)).catch(() => null);
-    if (candidate && candidate.kind !== 'idle') return { ...displayed, replacement: candidate };
+  if (includeReplacement && replacementEnabled && displayed.kind !== 'idle') {
+    try {
+      const saved = await repository.replacement();
+      if (saved) {
+        const candidate = await recoverInstalledPack(replacementBackgroundMapStore(repository, true));
+        if (candidate.kind !== 'idle') return {
+          ...displayed,
+          replacement: {
+            ...candidate,
+            ...(saved.removalPending ? { removalPending: true as const } : {}),
+          },
+        };
+      }
+    } catch {
+      // The active map's status is independent of its replacement.
+    }
   }
   return displayed;
 }

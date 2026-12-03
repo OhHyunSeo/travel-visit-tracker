@@ -9,6 +9,7 @@ import { planBackgroundMap } from '../src/domain/backgroundMapPlan';
 import {
   recoverBackgroundMapOperation,
   prepareInactiveBackgroundMapPack,
+  removeBoundBackgroundMapPack,
   registerPreparedBackgroundMapStyle,
   validatePreparedBackgroundMapDownload,
   type BackgroundMapRequestScope,
@@ -170,6 +171,49 @@ describe('saved background map operation', () => {
     } finally {
       other.close();
     }
+  });
+
+  it('keeps the displayed map when discarding a bound replacement, including after an uncertain reply', async () => {
+    const active = { metadata, packId, styleJson: '{"version":8,"name":"old"}' };
+    const candidate = { metadata: replacementMetadata, packId: otherId, styleJson: '{"version":8,"name":"new"}' };
+    let packs = [
+      { id: packId, bounds: plan.bounds, metadata },
+      { id: otherId, bounds: newerPlan.bounds, metadata: replacementMetadata },
+    ];
+    const listPacks = async () => packs;
+    const digestStyle = async () => replacementMetadata.localStyleSha256;
+    await repository.prepare(metadata, active.styleJson);
+    await repository.bindPack(metadata, packId);
+    await repository.stageReplacement(active, replacementMetadata, candidate.styleJson);
+    await repository.bindReplacementPack(active, candidate, otherId);
+
+    const view = replacementBackgroundMapStore(repository, true);
+    await expect(removeBoundBackgroundMapPack(view, packId, listPacks, digestStyle, async () => {
+      throw new Error('the old pack must never be removed for this selection');
+    })).resolves.toEqual({ kind: 'conflict' });
+
+    await expect(removeBoundBackgroundMapPack(view, otherId, listPacks, digestStyle, async (id, style, raw) => {
+      expect([id, style, raw]).toEqual([otherId, candidate.styleJson, JSON.stringify(replacementMetadata)]);
+      expect(await repository.replacement()).toEqual({ ...candidate, removalPending: true });
+      return { kind: 'reload-required' };
+    })).resolves.toEqual({ kind: 'reload-required' });
+
+    db.close();
+    db = new DatabaseSync(path);
+    repository = new BackgroundMapOperationRepository(adapter(db));
+    expect(await publishBackgroundMapReplacement(repository, listPacks, async () => true)).toBe(false);
+    expect(await replacementBackgroundMapStore(repository).current()).toBeNull();
+    expect(await repository.current()).toEqual({ metadata, packId });
+
+    packs = [packs[0]];
+    await expect(removeBoundBackgroundMapPack(
+      replacementBackgroundMapStore(repository, true), otherId, listPacks, digestStyle,
+      async () => ({ kind: 'missing', packId: otherId }),
+    )).resolves.toEqual({ kind: 'removed', packId: otherId });
+    expect(await repository.current()).toEqual({ metadata, packId });
+    expect(await repository.styleForPack(packId)).toEqual({ metadata, styleJson: active.styleJson });
+    expect(await repository.replacement()).toBeNull();
+    expect(await repository.stageReplacement(active, replacementMetadata, candidate.styleJson)).toBe(true);
   });
 
   it('validates the exact unbound record after reopen and skips missing, foreign and bound rows', async () => {

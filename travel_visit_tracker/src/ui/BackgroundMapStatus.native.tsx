@@ -22,7 +22,8 @@ type MapStatus =
 
 type PackAction =
   | { kind: 'prepare' | 'start'; replacement: boolean }
-  | { kind: 'stop' | 'remove'; packId: string };
+  | { kind: 'remove'; packId: string; replacement: boolean }
+  | { kind: 'stop'; packId: string };
 
 const actionMessages = {
   prepare: {
@@ -94,9 +95,7 @@ export function BackgroundMapStatus() {
   const stopCheck = useRef<(() => void) | null>(null);
   const focused = useRef(false);
   const pendingAction = useRef<PackAction['kind'] | null>(null);
-  const candidate = status.kind === 'complete' && 'replacement' in status
-    ? status.replacement
-    : undefined;
+  const candidate = 'replacement' in status ? status.replacement : undefined;
   const download = candidate ?? status;
   const refresh = useCallback((showChecking = true) => {
     stopCheck.current?.();
@@ -123,7 +122,7 @@ export function BackgroundMapStatus() {
       stopCheck.current?.();
       try {
         const result = await (kind === 'remove'
-          ? removeInstalledBackgroundMapPack(action.packId)
+          ? removeInstalledBackgroundMapPack(action.packId, replacement)
           : kind === 'stop'
             ? stopInstalledBackgroundMapPack(action.packId)
             : kind === 'prepare'
@@ -139,7 +138,9 @@ export function BackgroundMapStatus() {
         } else if (result.kind === 'stopped') {
           setNotice('다운로드를 중지했습니다. 지금까지 받은 지도 자료는 이 기기에 남아 있습니다.');
         } else if (result.kind === 'removed') {
-          setNotice('오프라인 배경 지도의 저장 기록을 지웠습니다.');
+          setNotice(replacement
+            ? '새 지도 버전의 저장 기록을 지웠습니다.'
+            : '오프라인 배경 지도의 저장 기록을 지웠습니다.');
         } else if (result.kind === 'reload-required') {
           setNotice('지도 삭제 결과를 확인하려면 앱을 닫았다가 다시 열어 주세요.');
         } else if (result.kind === 'unavailable' || result.kind === 'busy') {
@@ -172,11 +173,10 @@ export function BackgroundMapStatus() {
     }, [refresh]),
   );
 
-  const removable = !candidate && (
-    status.kind === 'complete' ||
-    status.kind === 'missing-pack' ||
-    (status.kind === 'incomplete' && !status.downloading)
-  );
+  const removable =
+    download.kind === 'complete' ||
+    download.kind === 'missing-pack' ||
+    (download.kind === 'incomplete' && !download.downloading);
 
   return (
     <View style={styles.card}>
@@ -204,7 +204,7 @@ export function BackgroundMapStatus() {
           {notice}
         </Text>
       )}
-      {download.kind === 'awaiting-pack' && canPrepareInstalledBackgroundMapPack() && (
+      {download.kind === 'awaiting-pack' && !candidate?.removalPending && canPrepareInstalledBackgroundMapPack() && (
         <Button
           title={working === 'prepare' ? '지도 팩 준비 중' : '지도 팩 준비하기'}
           disabled={working !== null}
@@ -213,6 +213,7 @@ export function BackgroundMapStatus() {
       )}
       {download.kind === 'incomplete' &&
         !download.downloading &&
+        !candidate?.removalPending &&
         canStartInstalledBackgroundMapPack() && (
           <Button
             title={
@@ -237,19 +238,21 @@ export function BackgroundMapStatus() {
         )}
       {removable && canRemoveInstalledBackgroundMapPack() && (
         <Button
-          title={working === 'remove' ? '삭제 중' : '저장한 배경 지도 삭제'}
+          title={working === 'remove' ? '삭제 중' : candidate ? '새 지도 버전 취소' : '저장한 배경 지도 삭제'}
           secondary
           disabled={working !== null}
           onPress={() =>
             Alert.alert(
-              '저장한 배경 지도를 삭제할까요?',
-              '이 기기에 저장한 배경 지도 팩과 저장 기록을 지웁니다.',
+              candidate ? '새 지도 버전 받기를 취소할까요?' : '저장한 배경 지도를 삭제할까요?',
+              candidate ? '받던 새 지도 버전의 자료와 저장 기록을 지웁니다.' : '이 기기에 저장한 배경 지도 팩과 저장 기록을 지웁니다.',
               [
                 { text: '취소', style: 'cancel' },
                 {
                   text: '삭제',
                   style: 'destructive',
-                  onPress: () => runPackAction({ kind: 'remove', packId: status.packId }),
+                  onPress: () => runPackAction({
+                    kind: 'remove', packId: download.packId, replacement: candidate !== undefined,
+                  }),
                 },
               ],
             )

@@ -7,7 +7,8 @@ import type {
 import { prepareBackgroundMapOperation } from './backgroundMapOperation';
 
 type Store = Pick<BackgroundMapOperationRepository,
-  'current' | 'styleForPack' | 'replacement' | 'stageReplacement' | 'bindReplacementPack' | 'activateReplacement'>;
+  'current' | 'styleForPack' | 'replacement' | 'stageReplacement' | 'bindReplacementPack' |
+  'activateReplacement' | 'reserveReplacementRemoval' | 'clearRemovedReplacement'>;
 type Pack = { id: string; bounds: unknown; metadata: unknown };
 type Inspect = (binding: BackgroundMapPackBinding) => Promise<boolean>;
 
@@ -41,8 +42,11 @@ export async function stageBackgroundMapReplacement(
 }
 
 /** Reuse the one-pack preparation and start paths against the replacement record. */
-export function replacementBackgroundMapStore(store: Store) {
-  const current = () => store.replacement();
+export function replacementBackgroundMapStore(store: Store, includePendingRemoval = false) {
+  const current = async () => {
+    const candidate = await store.replacement();
+    return candidate?.removalPending && !includePendingRemoval ? null : candidate;
+  };
   return {
     current,
     async styleForPack(packId: string) {
@@ -59,8 +63,18 @@ export function replacementBackgroundMapStore(store: Store) {
     async bindPack(metadata: Parameters<Store['stageReplacement']>[1], packId: string) {
       const active = await readActive(store);
       const candidate = await current();
-      return !!active && !!candidate && JSON.stringify(candidate.metadata) === JSON.stringify(metadata)
-        && store.bindReplacementPack(active, candidate, packId);
+      if (!active || !candidate || JSON.stringify(candidate.metadata) !== JSON.stringify(metadata))
+        return false;
+      if (candidate.removalPending) return candidate.packId === packId;
+      return store.bindReplacementPack(active, candidate, packId);
+    },
+    async reservePackRemoval(candidate: BackgroundMapPackBinding) {
+      const active = await readActive(store);
+      return !!active && store.reserveReplacementRemoval(active, candidate);
+    },
+    async clearRemovedPack(metadata: BackgroundMapPackBinding['metadata'], packId: string, styleJson: string) {
+      const active = await readActive(store);
+      return !!active && store.clearRemovedReplacement(active, { metadata, packId, styleJson });
     },
   };
 }
@@ -72,7 +86,7 @@ export async function publishBackgroundMapReplacement(
   inspectCompleted: Inspect,
 ) {
   const candidate = await store.replacement();
-  if (!candidate?.packId) return false;
+  if (!candidate?.packId || candidate.removalPending) return false;
   const active = await readActive(store);
   if (!active || candidate.packId === active.packId) return false;
   const pending = { ...candidate, packId: candidate.packId };
