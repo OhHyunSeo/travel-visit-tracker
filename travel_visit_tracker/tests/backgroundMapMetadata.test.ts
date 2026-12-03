@@ -1,4 +1,9 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { regionPack, regions } from '../src/data/regions';
 import { readBackgroundMapCatalog, selectBackgroundMapCatalogRange } from '../src/domain/backgroundMapCatalog';
@@ -118,6 +123,35 @@ describe('selecting from a bundled reviewed map release', () => {
     await expect(prepareBackgroundMapOperation({ prepare }, { ...input, operationId }, digest))
       .rejects.toMatchObject({ reason: 'digest' });
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('builds a reproducible catalog from reviewed files and writes nothing for changed bytes', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'tp-reviewed-map-'));
+    try {
+      const review = join(directory, 'review.json');
+      const styleFile = join(directory, 'style.json');
+      const tileFile = join(directory, 'tiles.json');
+      const { rawStyle, rawTileJson, ...reviewed } = release;
+      writeFileSync(review, JSON.stringify({ ...reviewed, unrelated: 'leave this out' }));
+      writeFileSync(styleFile, rawStyle);
+      writeFileSync(tileFile, rawTileJson);
+      const script = fileURLToPath(new URL('../../scripts/build-reviewed-map-catalog.mts', import.meta.url));
+      const run = () => spawnSync(process.execPath, ['--import', 'tsx', script, review, styleFile, tileFile], { encoding: 'utf8' });
+
+      const first = run();
+      expect(first.stderr).toBe('');
+      expect(first.status).toBe(0);
+      expect(JSON.parse(first.stdout)).toEqual(release);
+      expect(run().stdout).toBe(first.stdout);
+
+      writeFileSync(tileFile, rawTileJson + '\n');
+      const changed = run();
+      expect(changed.status).toBe(1);
+      expect(changed.stdout).toBe('');
+      expect(changed.stderr).toContain('metadata: digest');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 

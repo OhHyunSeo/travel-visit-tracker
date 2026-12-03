@@ -63,6 +63,18 @@ Android에서는 [공통 HTTP client를 교체하는 경로](https://github.com/
 
 이 조건을 충족하기 전에는 OpenFreeMap을 향한 자동 타일 다운로드를 켜지 않습니다. 반복 다운로드로 한도를 나누어 피하거나 서버 프록시로 이용 조건을 우회하는 방식도 쓰지 않습니다. 네이티브 변경이 필요하면 `app.config.ts`와 config plugin 또는 관리되는 모듈에 선언하고 생성 폴더를 직접 고쳐 저장하지 않습니다.
 
+## 앱에 담을 검토 목록 만들기
+
+검토 기록의 `schemaVersion`은 `1`입니다. 현재 `boundaryPackId`와 `boundaryPackVersion`, `reference`, `regions`를 적습니다. `reference`에는 `styleSha256`, `tileJsonSha256`, `tileVersion`을 적습니다. 각 지역에는 `regionId`, `minZoom`, `maxZoom`을 넣습니다. 해시는 원본 파일의 바이트를 기준으로 확인합니다.
+
+```sh
+cd travel_visit_tracker
+node --import tsx ../scripts/build-reviewed-map-catalog.mts \
+  /path/to/review.json /path/to/style.json /path/to/tilejson.json > /tmp/map-catalog.json
+```
+
+이 명령은 파일을 읽어 목록을 출력합니다. 파일과 모든 지역이 검토 기록에 맞을 때만 출력이 생깁니다. 합성 목록을 확인한 뒤 별도 시험 빌드의 `src/data/reviewed-background-map.json`에 넣을 수 있습니다. 일반 앱에 들어가는 파일은 현재 `null`입니다.
+
 ## 다음 구현과 확인 순서
 
 1. **P3-02 준비:** 통제된 작은 시험 서버에서 앱 식별값, 실제 동시 요청 수와 바이트 제한을 먼저 확인합니다. 개인 방문 DB와 MapLibre의 기존 저장소를 보존하고 별도 시험 공간을 마련합니다.
