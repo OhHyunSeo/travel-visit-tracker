@@ -49,6 +49,11 @@ def coarse_return_observation_plan(mode):
         return south_preparation_plan()
     if mode == 'south-prepared-coarse':
         return south_prepared_coarse_plan()
+    if mode == 'south-early-coarse':
+        from south_screen_observation import GRID_STEP, MINIMUM_COLUMNS
+        return {**south_prepared_coarse_plan(), 'id': 'coastal-south-early-screen-return-189-v1',
+                'earlySouthScreen': {'maximumReadEndSeconds': SOUTH_PREPARATION['waitAfterInputSeconds'],
+                                     'gridStepPixels': GRID_STEP, 'minimumMatchedColumns': MINIMUM_COLUMNS}}
     return coarse_return_plan()
 
 
@@ -59,7 +64,7 @@ def require_south_control(start, before):
     return drift
 
 
-def verify_south_preparation(directory, start, pid, *, allow_coarse=False):
+def verify_south_preparation(directory, start, pid, *, allow_coarse=False, observe_early=False):
     root = directory / 'south-preparation-observation'
     if (directory/'pan-return').exists() or (not allow_coarse and (directory/'coarse-return-observation').exists()):
         raise ValueError('South preparation must be separate from return input')
@@ -72,9 +77,13 @@ def verify_south_preparation(directory, start, pid, *, allow_coarse=False):
     reasserted = directory/'pan-south'
     require_tile_samples(verify_settling(reasserted, start, pid, 'zoom9'))
     baseline, passive, zoom = snapshot(before, 'saved'), snapshot(after, 'saved'), snapshot(reasserted, 'zoom9')
-    return {'observationsOnly': True, 'controlDriftPixels': require_south_control(start, baseline),
-            'passiveScreenDelta': displacement(baseline, passive), 'reassertScreenDelta': displacement(passive, zoom),
-            'entryDifferenceYPixels': abs(camera_error(zoom['center'], start['center'])[1] - OBSERVATION['historicalErrorYPixels'])}
+    report = {'observationsOnly': True, 'controlDriftPixels': require_south_control(start, baseline),
+              'passiveScreenDelta': displacement(baseline, passive), 'reassertScreenDelta': displacement(passive, zoom),
+              'entryDifferenceYPixels': abs(camera_error(zoom['center'], start['center'])[1] - OBSERVATION['historicalErrorYPixels'])}
+    if observe_early:
+        from south_screen_observation import compare_early_frame
+        report['earlyScreenObservation'] = compare_early_frame(root, SOUTH_PREPARATION['waitAfterInputSeconds'])
+    return report
 
 
 def require_entry(before, south, start):

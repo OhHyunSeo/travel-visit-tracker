@@ -302,6 +302,13 @@ entry checks pass. The final `zoom9` center and screen must meet the existing
 reported separately. Replay with `--row-pan --observe-coarse-return
 south-prepared-coarse`.
 
+`--rn-observe-coarse-return south-early-coarse` adds one read-only screen
+capture immediately after the existing south swipe command returns. A capture
+finished within 0.75 seconds can be compared with the settled passive frame.
+The report uses exposed shared columns where the two raster colors are adjacent
+on the four-pixel sample grid. It leaves all existing return and storage gates
+unchanged. Replay with `--row-pan --observe-coarse-return south-early-coarse`.
+
 `--rn-small-pan --rn-horizontal-small-pan` selects a separate observation plan
 on the same 720×1280 zoom-9 fixture. Replay with `--small-pan --horizontal-small-pan`.
 After the 168px preparation swipe, run a no-input control, the left/right 12px

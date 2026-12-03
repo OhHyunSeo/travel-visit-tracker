@@ -389,7 +389,7 @@ if __name__ == '__main__':
     parser.add_argument('--small-pan', action='store_true')
     parser.add_argument('--horizontal-small-pan', action='store_true', help='Require the horizontal camera response diagnostic')
     parser.add_argument('--observe-coarse-return', nargs='?', const='coarse', default=False,
-                        choices=('coarse', 'south-preparation', 'south-prepared-coarse'), help='Require the fixed 189px observation')
+                        choices=('coarse', 'south-preparation', 'south-prepared-coarse', 'south-early-coarse'), help='Require the fixed 189px observation')
     args = parser.parse_args()
     if (args.product_map or args.product_tab) and args.reopened_pid is None:
         parser.error('Screen verification requires --reopened-pid')

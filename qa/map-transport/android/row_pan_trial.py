@@ -101,7 +101,8 @@ def samples(directory, name):
 
 
 def verify_row_pan(directory, pid, *, require_midpoint=False, observe_coarse_return=False):
-    prepared_coarse = observe_coarse_return == 'south-prepared-coarse'
+    observe_early = observe_coarse_return == 'south-early-coarse'
+    prepared_coarse = observe_early or observe_coarse_return == 'south-prepared-coarse'
     observe_south = prepared_coarse or observe_coarse_return == 'south-preparation'
     baseline = json.loads(read_bounded(directory / 'restored-source.json', LOG_LIMIT))
     dimensions, orange, blue = samples(directory, 'restored.png')
@@ -178,7 +179,8 @@ def verify_row_pan(directory, pid, *, require_midpoint=False, observe_coarse_ret
             raise ValueError('Return trial did not first expose the wider southern tile')
         if observe_south:
             from coarse_return_trial import verify_south_preparation
-            south_observation = verify_south_preparation(directory, baseline, pid, allow_coarse=prepared_coarse)
+            south_observation = verify_south_preparation(directory, baseline, pid, allow_coarse=prepared_coarse,
+                                                         observe_early=observe_early)
             report = {'baselineBottomTileSamples': blue, 'viewIdentity': baseline['viewIdentity'],
                       'phases': result, 'preparation': preparation, 'southPreparationObservation': south_observation}
             if not prepared_coarse:
@@ -248,7 +250,8 @@ def capture_settled(command, root, package, activity, pid, baseline, phase='zoom
 
 
 def capture_row_pan(command, directory, package, activity, pid, *, midpoint=False, observe_coarse_return=False):
-    prepared_coarse = observe_coarse_return == 'south-prepared-coarse'
+    observe_early = observe_coarse_return == 'south-early-coarse'
+    prepared_coarse = observe_early or observe_coarse_return == 'south-prepared-coarse'
     observe_south = prepared_coarse or observe_coarse_return == 'south-preparation'
     width, height = samples(directory, 'restored.png')[0]
     midpoint = midpoint or bool(observe_coarse_return)
@@ -303,6 +306,8 @@ def capture_row_pan(command, directory, package, activity, pid, *, midpoint=Fals
         before.mkdir(mode=0o700, parents=True)
         require_tile_samples(capture_settled(command, before, package, activity, pid, prepared, phase='saved'))
         require_south_control(prepared, snapshot(before, 'saved'))
+    if observe_early:
+        from south_screen_observation import capture_early_frame
     # Stay within the map, above attribution and below the screen header.
     for phase, points in ((PHASES[0], COAST_PLAN['southSwipePercent']),):
         require_foreground(command, activity)
@@ -315,7 +320,10 @@ def capture_row_pan(command, directory, package, activity, pid, *, midpoint=Fals
                 raise ValueError('South preparation gesture differs from the fixed input')
             write_capture(observation_root/'gesture.json', json.dumps(move).encode())
         command(512, 'shell', 'input', 'swipe', *map(str, move))
-        time.sleep(SOUTH_PREPARATION['waitAfterInputSeconds'] if observe_south else .75)
+        if observe_early:
+            capture_early_frame(command, observation_root, SOUTH_PREPARATION['waitAfterInputSeconds'])
+        else:
+            time.sleep(SOUTH_PREPARATION['waitAfterInputSeconds'] if observe_south else .75)
         if observe_south:
             after = observation_root/'after-passive'
             after.mkdir(mode=0o700)
@@ -335,7 +343,7 @@ def capture_row_pan(command, directory, package, activity, pid, *, midpoint=Fals
     if observe_coarse_return:
         from coarse_return_trial import capture_coarse_return, verify_south_preparation
         if prepared_coarse:
-            verify_south_preparation(directory, prepared, pid, allow_coarse=True)
+            verify_south_preparation(directory, prepared, pid, allow_coarse=True, observe_early=observe_early)
         capture_coarse_return(command, directory, package, activity, pid, prepared, assess_final=prepared_coarse)
         return verify_row_pan(directory, pid, observe_coarse_return=observe_coarse_return)
     from row_return_trial import capture_row_return, MEASURED_RETURN_POLICY
