@@ -324,3 +324,39 @@ more than 2px spread. The reported range combines both readings and the drift
 allowance to estimate which initial errors could land within ±4px. It is a
 candidate range for a new trial. The start, return and tile overlap checks still
 need to pass on a fresh execution, with persistence checked separately.
+
+## Candidate removal with a closed fixture server
+
+Use a stopped `--rn-row-tiles` capture as the seed. The prep command validates
+the old SDK and app databases, clones the region with a separate UUID and tile
+version, and gives it links to the same two synthetic tiles. It writes a new
+directory and reads the original capture through a temporary copy.
+
+```sh
+python3 -B qa/map-transport/android/candidate_removal_trial.py prepare CAPTURE SEED PORT
+```
+
+Stage the product `travel_visit_tracker/src` at a fixed commit as `src/` in a
+temporary Expo project with the locked dependencies. Copy
+`candidate-removal-index.js` to `index.js`, `candidate-removal-route.js` to
+`app/index.js`, and `SEED/candidate-seed.json` to the project root. Export the
+Android Hermes bundle in Expo offline mode with `index.js` as `main`. Reuse the
+signed row fixture as the base, with its original QA signing key:
+
+```sh
+python3 -B qa/map-transport/android/rn-recovery/repack-candidate-apk.py \
+  ROW_APK HERMES_BUNDLE PRODUCT_SHA BUILD_TOOLS QA_KEYSTORE CANDIDATE_APK
+python3 -B qa/map-transport/android/candidate_removal_trial.py run \
+  SDK CANDIDATE_APK APK_SHA256 SEED EVIDENCE
+```
+
+The repacker checks the original APK digest, unchanged native entries, signing
+certificate, loopback certificate validity and ZIP alignment. Use the pinned
+certificate-renewed row APK if the original is expired. The runner owns its usual 10 GiB emulator
+volume and requires the original synthetic server port to refuse connections.
+It seeds the copied SDK database before launch. The React route saves the two
+fixture bindings and one development visit to its own Expo databases. It uses
+the product `BackgroundMapStatus` for the cancel action and reports fresh
+MapLibre results before deletion, after deletion and after a process restart.
+The runner captures the screen and checks the two app SQLite databases, SDK
+links and tile hashes, and zero transport reservations.

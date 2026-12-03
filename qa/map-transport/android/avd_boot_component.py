@@ -73,14 +73,14 @@ def boot(root, sdk, *, probe_adb=False, fixture_apk=None, render_inputs=None, ra
          offline_pack=False, expected_hash=FIXTURE_APK_SHA256, reopen_inputs=None, expire_pack=False,
          sdk_offline=False, online_recovery=False, verify_refreshed_pack=False, rn_recovery=None, rn_reopen=False,
          rn_product_map=False, rn_product_tab=False, rn_source_bounds=False, rn_zoom=8, rn_multi_zoom=False, rn_adjacent_tiles=False, rn_row_tiles=False, rn_row_pan=False, rn_small_pan=False, rn_midpoint_return=False, rn_horizontal_small_pan=False,
-         rn_observe_coarse_return=False):
+         rn_observe_coarse_return=False, rn_candidate_removal=None):
     launcher = pinned(sdk / 'emulator/emulator', EMULATOR_SHA256)
     headless = pinned(sdk / 'emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless', HEADLESS_SHA256)
     name = 'TripPaintingMapTransportQA_' + uuid.uuid4().hex[:12]
     avd = prepare_config(root, sdk, name)
     with (avd / 'config.ini').open('a') as config:
         ram_mib = 4096 if online_recovery else 3072 if raster_tile else 2048
-        if rn_recovery:
+        if rn_recovery or rn_candidate_removal:
             ram_mib = 5120
         config.write(f'hw.cpu.ncore=2\nhw.ramSize={ram_mib}\nhw.lcd.width=720\nhw.lcd.height=1280\n'
                      'hw.lcd.density=320\nhw.gpu.enabled=yes\nPlayStore.enabled=true\n')
@@ -170,7 +170,8 @@ def boot(root, sdk, *, probe_adb=False, fixture_apk=None, render_inputs=None, ra
         if fixture_apk and result.get('adbBootPropertyConfirmed'):
             try:
                 result['fixtureInstall'] = install_fixture(adb_key, fixture_apk, expected_hash=expected_hash,
-                                                           rn_recovery=bool(rn_recovery), rn_product_tab=rn_product_tab)
+                                                           rn_recovery=bool(rn_recovery or rn_candidate_removal),
+                                                           rn_product_tab=bool(rn_product_tab or rn_candidate_removal))
                 result['apkInstalled'] = True
             except (EOFError, OSError, ValueError, subprocess.TimeoutExpired) as error:
                 result['fixtureInstallError'] = str(error)
@@ -198,6 +199,13 @@ def boot(root, sdk, *, probe_adb=False, fixture_apk=None, render_inputs=None, ra
                                                        observe_coarse_return=rn_observe_coarse_return)
             except (EOFError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
                 result['rnRecoveryError'] = str(error)
+        if rn_candidate_removal and result['apkInstalled']:
+            from candidate_removal_trial import capture_removal
+
+            try:
+                result['rnCandidateRemoval'] = capture_removal(adb_key, fixture_apk, *rn_candidate_removal)
+            except (EOFError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+                result['rnCandidateRemovalError'] = str(error)
         with log_path.open('rb') as stream:
             stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4000))
             result['emulatorLogTail'] = stream.read().decode(errors='replace').replace(str(root), '<qa-volume>')
