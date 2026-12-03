@@ -15,6 +15,8 @@ import {
   type BackgroundMapRequestScope,
 } from '../src/services/backgroundMapOperation';
 import {
+  discardUnboundBackgroundMapReplacement,
+  prepareInactiveReplacementPack,
   publishBackgroundMapReplacement,
   replacementBackgroundMapStore,
 } from '../src/services/backgroundMapReplacement';
@@ -214,6 +216,73 @@ describe('saved background map operation', () => {
     expect(await repository.styleForPack(packId)).toEqual({ metadata, styleJson: active.styleJson });
     expect(await repository.replacement()).toBeNull();
     expect(await repository.stageReplacement(active, replacementMetadata, candidate.styleJson)).toBe(true);
+  });
+
+  it('clears only the confirmed unbound replacement and keeps the active map after reopen', async () => {
+    const active = { metadata, packId, styleJson: '{"version":8,"name":"old"}' };
+    const candidate = { metadata: replacementMetadata, packId: null, styleJson: '{"version":8,"name":"new"}' };
+    const { operationId } = replacementMetadata;
+    await repository.prepare(metadata, active.styleJson);
+    await repository.bindPack(metadata, packId);
+    await repository.stageReplacement(active, replacementMetadata, candidate.styleJson);
+
+    for (const reply of [{ kind: 'conflict' }, { kind: 'reload-required' }, { kind: 'absent', operationId: otherId }]) {
+      await expect(discardUnboundBackgroundMapReplacement(repository, operationId, async () => reply))
+        .resolves.toEqual({ kind: reply.kind === 'reload-required' ? 'reload-required' : 'conflict' });
+      expect(await repository.replacement()).toEqual(candidate);
+    }
+    await expect(discardUnboundBackgroundMapReplacement(repository, otherId, async () => {
+      throw new Error('an outdated selection must not reach native');
+    })).resolves.toEqual({ kind: 'conflict' });
+
+    await expect(discardUnboundBackgroundMapReplacement(repository, operationId, async (style, raw) => {
+      expect([style, raw]).toEqual([candidate.styleJson, JSON.stringify(replacementMetadata)]);
+      return { kind: 'absent', operationId };
+    })).resolves.toEqual({ kind: 'discarded' });
+    db.close();
+    db = new DatabaseSync(path);
+    repository = new BackgroundMapOperationRepository(adapter(db));
+    expect(await repository.replacement()).toBeNull();
+    expect(await repository.current()).toEqual({ metadata, packId });
+    expect(await repository.styleForPack(packId)).toEqual({ metadata, styleJson: active.styleJson });
+  });
+
+  it('keeps the replacement when SDK creation or recovery wins the race with discard', async () => {
+    const active = { metadata, packId, styleJson: '{"version":8,"name":"old"}' };
+    const candidate = { metadata: replacementMetadata, styleJson: '{"version":8,"name":"new"}' };
+    const { operationId } = replacementMetadata;
+    await repository.prepare(metadata, active.styleJson);
+    await repository.bindPack(metadata, packId);
+    await repository.stageReplacement(active, replacementMetadata, candidate.styleJson);
+
+    const nativeStarted = Promise.withResolvers<void>();
+    const nativeReturn = Promise.withResolvers<{ kind: string }>();
+    const prepare = prepareInactiveReplacementPack(repository, async () => [], () => {
+      nativeStarted.resolve();
+      return nativeReturn.promise;
+    });
+    await nativeStarted.promise;
+    const absent = { kind: 'absent', operationId };
+    await expect(discardUnboundBackgroundMapReplacement(repository, operationId, async () => absent))
+      .resolves.toEqual({ kind: 'busy' });
+    nativeReturn.resolve({ kind: 'unavailable' });
+    await expect(prepare).resolves.toEqual({ kind: 'unavailable' });
+
+    const otherConnection = new DatabaseSync(path);
+    try {
+      const recovery = new BackgroundMapOperationRepository(adapter(otherConnection));
+      await expect(discardUnboundBackgroundMapReplacement(repository, operationId, async () => {
+        await expect(prepareInactiveReplacementPack(repository, async () => [], async () => {
+          throw new Error('discard must block new native preparation');
+        })).resolves.toEqual({ kind: 'busy' });
+        expect(await recovery.bindReplacementPack(active, candidate, otherId)).toBe(true);
+        return absent;
+      })).resolves.toEqual({ kind: 'conflict' });
+      expect(await repository.replacement()).toEqual({ ...candidate, packId: otherId });
+      expect(await repository.styleForPack(packId)).toEqual({ metadata, styleJson: active.styleJson });
+    } finally {
+      otherConnection.close();
+    }
   });
 
   it('validates the exact unbound record after reopen and skips missing, foreign and bound rows', async () => {

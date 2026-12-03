@@ -50,6 +50,28 @@ public final class TripPaintingMapProvisioning: NSObject {
     }
   }
 
+  @objc(inspectUnboundPreparation:metadataJSON:completion:)
+  public static func inspectUnboundPreparation(_ styleJSON: String, metadataJSON: String,
+                                              completion: @escaping @Sendable ([String: String]) -> Void) {
+    DispatchQueue.main.async {
+      #if TP_MAP_TRANSPORT_FIXTURE
+      guard !preparing, !removing else { return completion(["kind": "busy"]) }
+      guard !removalNeedsFreshList else { return completion(["kind": "reload-required"]) }
+      guard fixtureConfiguration.current != nil, TripPaintingMapBootstrap.isCacheOnly(),
+            let route = TripPaintingMapOperationRoute(styleJSON: styleJSON, metadataJSON: metadataJSON),
+            let packs = MLNOfflineStorage.shared.packs
+      else { return completion(["kind": "unavailable"]) }
+      switch storedMatch(packs, route: route, metadataJSON: metadataJSON, permitsLegacy: true) {
+      case .missing: completion(["kind": "absent", "operationId": route.scope.operationId])
+      case .exact, .conflict: completion(["kind": "conflict"])
+      case .unavailable: completion(["kind": "unavailable"])
+      }
+      #else
+      completion(["kind": "unavailable"])
+      #endif
+    }
+  }
+
   @objc(resolveCompletedPackStyle:styleJSON:metadataJSON:completion:)
   public static func resolveCompletedPackStyle(_ packId: String, styleJSON: String, metadataJSON: String,
                                               completion: @escaping @Sendable ([String: String]) -> Void) {

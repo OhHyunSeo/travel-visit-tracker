@@ -11,6 +11,8 @@ import {
   startBoundBackgroundMapPack,
 } from './backgroundMapOperation';
 import {
+  discardUnboundBackgroundMapReplacement,
+  prepareInactiveReplacementPack,
   publishBackgroundMapReplacement,
   replacementBackgroundMapStore,
   stageBackgroundMapReplacement,
@@ -30,6 +32,7 @@ type PackStartModule = {
   stopPreparedPack?(packId: string): Promise<unknown>;
   storageFullForPack?(packId: string): Promise<unknown>;
   removeStoredPack?(packId: string, styleJSON: string, metadataJSON: string): Promise<unknown>;
+  inspectUnboundPreparation?(styleJSON: string, metadataJSON: string): Promise<unknown>;
 };
 
 function nativePackStart(): PackStartModule | undefined {
@@ -111,11 +114,23 @@ export async function prepareInstalledBackgroundMapPack(replacement = false) {
   const module = nativePackPreparation();
   if (!module || (replacement && !nativePackStart())) return { kind: 'unavailable' as const };
   const repository = await getBackgroundMapOperationRepository();
-  return prepareInactiveBackgroundMapPack(
-    replacement ? replacementBackgroundMapStore(repository) : repository,
-    listNativePacks,
-    (style, metadata) => module.prepareInactivePack(style, metadata),
-  );
+  const prepare = (style: string, metadata: string) => module.prepareInactivePack(style, metadata);
+  return replacement
+    ? prepareInactiveReplacementPack(repository, listNativePacks, prepare)
+    : prepareInactiveBackgroundMapPack(repository, listNativePacks, prepare);
+}
+
+export function canDiscardUnboundInstalledBackgroundMapReplacement() {
+  return typeof nativePackStart()?.inspectUnboundPreparation === 'function';
+}
+
+export async function discardUnboundInstalledBackgroundMapReplacement(operationId: string) {
+  const module = nativePackStart();
+  const inspect = module?.inspectUnboundPreparation;
+  if (typeof inspect !== 'function') return { kind: 'unavailable' as const };
+  const repository = await getBackgroundMapOperationRepository();
+  return discardUnboundBackgroundMapReplacement(repository, operationId,
+    (style, metadata) => inspect.call(module, style, metadata));
 }
 
 export async function stageInstalledBackgroundMapReplacement(
@@ -172,6 +187,8 @@ export async function recoverInstalledBackgroundMapOperation(includeReplacement 
           replacement: {
             ...candidate,
             ...(saved.removalPending ? { removalPending: true as const } : {}),
+            ...(candidate.kind === 'awaiting-pack' && saved.packId === null && !saved.removalPending
+              ? { unboundOperationId: saved.metadata.operationId } : {}),
           },
         };
       }

@@ -1,16 +1,27 @@
-import { findBackgroundMapPack } from '../domain/backgroundMapPack';
+import { backgroundMapUuid, findBackgroundMapPack } from '../domain/backgroundMapPack';
 import type { BackgroundMapSha256 } from '../domain/backgroundMapMetadata';
 import type {
   BackgroundMapOperationRepository,
   BackgroundMapPackBinding,
 } from '../storage/backgroundMapOperationRepository';
-import { prepareBackgroundMapOperation } from './backgroundMapOperation';
+import { prepareBackgroundMapOperation, prepareInactiveBackgroundMapPack } from './backgroundMapOperation';
 
 type Store = Pick<BackgroundMapOperationRepository,
   'current' | 'styleForPack' | 'replacement' | 'stageReplacement' | 'bindReplacementPack' |
   'activateReplacement' | 'reserveReplacementRemoval' | 'clearRemovedReplacement'>;
 type Pack = { id: string; bounds: unknown; metadata: unknown };
 type Inspect = (binding: BackgroundMapPackBinding) => Promise<boolean>;
+const changingUnboundReplacements = new WeakSet<Store>();
+
+async function changeUnboundReplacement<T>(store: Store, change: () => Promise<T>) {
+  if (changingUnboundReplacements.has(store)) return { kind: 'busy' as const };
+  changingUnboundReplacements.add(store);
+  try {
+    return await change();
+  } finally {
+    changingUnboundReplacements.delete(store);
+  }
+}
 
 async function readActive(store: Store): Promise<BackgroundMapPackBinding | null> {
   const active = await store.current();
@@ -77,6 +88,43 @@ export function replacementBackgroundMapStore(store: Store, includePendingRemova
       return !!active && store.clearRemovedReplacement(active, { metadata, packId, styleJson });
     },
   };
+}
+
+export function prepareInactiveReplacementPack(
+  store: Store,
+  listPacks: () => Promise<readonly Pack[]>,
+  prepareNative: (styleJSON: string, metadataJSON: string) => Promise<unknown>,
+) {
+  return changeUnboundReplacement(store, () =>
+    prepareInactiveBackgroundMapPack(replacementBackgroundMapStore(store), listPacks, prepareNative),
+  );
+}
+
+/** Clear a preparation only if native confirms it has no pack, including one not yet bound. */
+export function discardUnboundBackgroundMapReplacement(
+  store: Store & Pick<BackgroundMapOperationRepository, 'clearUnboundReplacement'>,
+  operationId: string,
+  inspectNative: (styleJSON: string, metadataJSON: string) => Promise<unknown>,
+) {
+  return changeUnboundReplacement(store, async () => {
+    if (!backgroundMapUuid.test(operationId)) return { kind: 'unavailable' as const };
+    const candidate = await store.replacement();
+    if (candidate?.packId !== null || candidate.metadata.operationId !== operationId || candidate.removalPending)
+      return { kind: 'conflict' as const };
+    const active = await readActive(store);
+    if (!active) return { kind: 'conflict' as const };
+
+    const result = await inspectNative(candidate.styleJson, JSON.stringify(candidate.metadata));
+    if (!result || typeof result !== 'object' || !('kind' in result)) return { kind: 'conflict' as const };
+    const { kind } = result;
+    if (kind === 'busy' || kind === 'unavailable' || kind === 'reload-required') return { kind };
+    if (kind !== 'absent' || !('operationId' in result) || result.operationId !== operationId)
+      return { kind: 'conflict' as const };
+
+    return (await store.clearUnboundReplacement(active, candidate))
+      ? { kind: 'discarded' as const }
+      : { kind: 'conflict' as const };
+  });
 }
 
 /** Publish only an exact completed candidate. No SDK pack is deleted during the switch. */

@@ -201,6 +201,22 @@ export class BackgroundMapOperationRepository {
     return result.changes === 1;
   }
 
+  async clearUnboundReplacement(
+    active: BackgroundMapPackBinding,
+    replacement: Omit<BackgroundMapPackBinding, 'packId'>,
+  ): Promise<boolean> {
+    const metadata = JSON.stringify(readBackgroundMapPackMetadata(replacement.metadata));
+    const result = await this.db.run(
+      `UPDATE background_map_operation SET replacement_metadata=NULL, replacement_style_json=NULL
+       WHERE slot=1 AND metadata=? AND pack_id=? AND style_json=? AND removal_pending=0
+       AND replacement_metadata=? AND replacement_style_json=? AND replacement_pack_id IS NULL`,
+      ...bindingParameters(active),
+      metadata,
+      replacement.styleJson,
+    );
+    return result.changes === 1;
+  }
+
   async activateReplacement(
     active: BackgroundMapPackBinding,
     replacement: BackgroundMapPackBinding,
