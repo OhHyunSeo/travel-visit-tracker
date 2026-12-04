@@ -229,7 +229,9 @@ def install_fixture(key_path, apk, *, expected_hash=FIXTURE_APK_SHA256, rn_recov
 
 
 @contextmanager
-def pack_server(java, identity, source, port, log_path, *, expire_pack, online_recovery=False, rn_recovery=False, rn_zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, trace_path=None):
+def pack_server(java, identity, source, port, log_path, *, expire_pack, online_recovery=False, rn_recovery=False, rn_zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, trace_path=None, hold_second_row_tile=False):
+    if hold_second_row_tile and (not rn_recovery or not row_tiles or expire_pack or online_recovery or multi_zoom or adjacent_tiles):
+        raise ValueError('Holding a response requires the React Native row fixture')
     with log_path.open('xb') as log, (trace_path.open('xb') if trace_path is not None else nullcontext(log)) as errors:
         arguments = [java, '-Djava.awt.headless=true']
         if trace_path is not None:
@@ -239,9 +241,12 @@ def pack_server(java, identity, source, port, log_path, *, expire_pack, online_r
             arguments.append('--expire-pack')
         if online_recovery:
             arguments.append('--online-recovery')
-        if rn_recovery:
+        if hold_second_row_tile:
+            arguments.append('--rn-held-row-tile')
+        elif rn_recovery:
             arguments.append('--rn-row-tiles' if row_tiles else '--rn-adjacent-tiles' if adjacent_tiles else '--rn-multi-zoom' if multi_zoom else '--rn-recovery-zoom9' if rn_zoom == 9 else '--rn-recovery')
-        process = subprocess.Popen(arguments, stdout=log, stderr=errors)
+        process = subprocess.Popen(arguments, stdin=subprocess.PIPE if hold_second_row_tile else None, bufsize=0,
+                                   stdout=log, stderr=errors)
         try:
             deadline = time.monotonic() + 15
             ready = f'STYLE_SERVER_READY port={port}\n'.encode('ascii')
@@ -251,15 +256,19 @@ def pack_server(java, identity, source, port, log_path, *, expire_pack, online_r
                 time.sleep(.25)
             else:
                 raise ValueError('Owned synthetic server did not become ready')
-            yield
+            yield process.stdin
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
+            try:
+                if process.stdin is not None:
+                    process.stdin.close()
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
 
 
 def reopen_fixture(key_path, apk, relay, server_log, destination, java, identity, *, expected_hash,

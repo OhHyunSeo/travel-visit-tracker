@@ -360,3 +360,28 @@ the product `BackgroundMapStatus` for the cancel action and reports fresh
 MapLibre results before deletion, after deletion and after a process restart.
 The runner captures the screen and checks the two app SQLite databases, SDK
 links and tile hashes, and zero transport reservations.
+
+## Held tile for an Android pause and resume trial
+
+The optional row fixture mode `--rn-held-row-tile` withholds the first response
+for `9/438/197` before sending the response headers. The style and the northern
+tile `9/438/196` remain available. A duplicate southern request while the
+response is held is logged and rejected with 503 and an empty body. The owning
+host can send one `release` line over the fixture process's standard input after
+the `HELD_SECOND_TILE` marker. A closed control pipe or the 20-second hold
+deadline leads to an empty 503. The existing `--rn-row-tiles` mode retains its
+regular response behavior.
+
+```sh
+python3 -B qa/map-transport/android/verify_second_tile_hold.py \
+  JAVA FIXTURE_P12 FIXTURE_DER EVIDENCE
+```
+
+This check exercises the actual host-side HTTPS fixture. A device trial also
+needs a QA entry that calls the Android MapLibre pause and resume functions for
+the saved UUID. Observe pause before the fixture client's existing five-second
+call deadline. Check a fresh SDK status, the partial data and the request
+journal on both sides of the quiet interval. Confirm which held connection
+terminates before allowing a retry. The current three-connection relay covers
+style and two tile requests. A cancelled tile requiring another connection needs
+an explicitly bounded retry phase before the full device trial can run.
