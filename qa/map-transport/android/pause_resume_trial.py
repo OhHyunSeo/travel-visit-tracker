@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -19,6 +20,7 @@ from verify_pack_reopen import pack_database
 NORTH = '/resource/tile/9_438_196'
 SOUTH = '/resource/tile/9_438_197'
 STYLE = '/resource/style/sdk'
+START_FLAG = 'qa-start-held-tile'
 PAUSE_FLAG = 'qa-pause-held-tile'
 RESUME_FLAG = 'qa-resume-held-tile'
 QUIET_SECONDS = 0.75
@@ -69,6 +71,22 @@ def check_phase(report, phase, calls, state, tiles, pack_id=None):
     ) or (pack_id is not None and snapshot['packId'] != pack_id):
         raise ValueError(f'Unexpected app and SDK status for {phase}: {snapshot}')
     return snapshot['packId']
+
+
+def ready_without_download(data):
+    calls, reports = app_events(data)
+    if calls or reports.keys() - {'ready'} or ('ready' in reports and reports['ready'][1] != 0):
+        raise ValueError('The fixture started downloading before the host command')
+    return 'ready' in reports
+
+
+@contextmanager
+def arm_download(wait_for_app, server, ready_relay, start_download):
+    wait_for_app()
+    with server:
+        relay = ready_relay()
+        start_download()
+        yield relay
 
 
 def server_paths(path):
@@ -159,11 +177,24 @@ def capture_pause_resume(key, apk, relay, java, identity, destination):
     source = Path(__file__).with_name('sdk-smoke') / 'FixtureStyleServer.java'
     first_requests = destination / 'before-resume-server-trace.log'
     first_log = destination / 'before-resume-server.log'
+    pid = launch('initial')
+
+    def wait_for_app():
+        try:
+            wait_until(lambda: ready_without_download(logcat(command, pid)), 25, 'prepared app')
+        finally:
+            write_capture(destination / 'ready-app.log', logcat(command, pid))
+
+    def start_download():
+        if not ready_without_download(logcat(command, pid)) or server_paths(first_requests):
+            raise ValueError('The app or HTTPS server was active before the start command')
+        flag(START_FLAG)
+
     with ThreadPoolExecutor(max_workers=1) as executor:
-        with pack_server(java, identity, source, port, first_log, expire_pack=False, rn_recovery=True,
-                         row_tiles=True, trace_path=first_requests, hold_second_row_tile=True):
-            first_relay, trace = start_relay(executor, 'initial', port, multi=True)
-            pid = launch('initial')
+        server = pack_server(java, identity, source, port, first_log, expire_pack=False, rn_recovery=True,
+                             row_tiles=True, trace_path=first_requests, hold_second_row_tile=True)
+        with arm_download(wait_for_app, server, lambda: start_relay(executor, 'initial', port, multi=True),
+                          start_download) as (first_relay, trace):
             try:
                 wait_until(lambda: f'HELD_SECOND_TILE path={SOUTH}' in first_log.read_text().splitlines(),
                            8, 'the withheld southern response')

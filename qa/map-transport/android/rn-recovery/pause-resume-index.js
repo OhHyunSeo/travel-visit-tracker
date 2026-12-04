@@ -44,15 +44,18 @@ async function run({ origin, reopening, productMap }) {
     return;
   }
 
+  const start = new File(Paths.document, 'qa-start-held-tile');
   const pause = new File(Paths.document, 'qa-pause-held-tile');
   const resume = new File(Paths.document, 'qa-resume-held-tile');
   const { styleJson, metadata } = seed;
   const { bounds, minZoom, maxZoom } = JSON.parse(metadata.plan);
-  if (pause.exists || resume.exists || !await store.prepare(metadata, styleJson))
+  if (start.exists || pause.exists || resume.exists || !await store.prepare(metadata, styleJson))
     throw new Error('Expected fresh fixture storage');
   if (JSON.parse(styleJson).sources.fixture.tiles[0] !== `${origin}/resource/tile/{z}_{x}_{y}`)
     throw new Error('Stored style does not point only to the expected fixture');
 
+  report('ready');
+  await waitFor(() => start.exists, 30000, 'explicit host start');
   const { id } = await native.createPack({ mapStyle: `${origin}/resource/style/sdk`,
     bounds, minZoom, maxZoom, metadata: JSON.stringify(metadata) });
   if (!await store.bindPack(metadata, id)) throw new Error('Could not bind the new synthetic pack');

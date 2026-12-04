@@ -388,6 +388,12 @@ python3 -B qa/map-transport/android/pause_resume_trial.py \
   SDK PAUSE_APK APK_SHA256 TRACED_ROW_RELAY JAVA FIXTURE_P12 EVIDENCE
 ```
 
+The app prepares its saved operation and reports `ready` before downloading.
+The host requires zero transport calls, waits for HTTPS and the three-connection
+relay, and then sends the start signal. Pack creation waits for that signal.
+App readiness and signaling have separate deadlines from the five-second
+download check.
+
 The host sends the pause signal to the owned app only after the HTTPS fixture
 reports that it has withheld the southern tile. The app waits for one completed
 tile and calls the real MapLibre Android pause method. The runner checks the
