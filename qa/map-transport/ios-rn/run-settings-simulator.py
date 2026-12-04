@@ -1,0 +1,280 @@
+"""Run the settings UI against one reviewed synthetic pack on a fresh simulator."""
+
+import argparse
+import base64
+from collections import Counter
+from contextlib import closing
+import json
+from pathlib import Path
+import plistlib
+import socket
+import socketserver
+import sqlite3
+import ssl
+import subprocess
+import tempfile
+import threading
+import uuid
+from PIL import Image
+from settings_fixture import HOST, make_certificate, pack_resources, require
+
+
+HERE = Path(__file__).resolve().parent
+
+BUNDLE = 'app.trippainting.rnmapsettingsqa'
+DEVICE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
+RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-26-2'
+TARGET = 'MapSettingsUITests'
+HEADERS = {
+    f'Host: {HOST}', 'Accept-Encoding: identity', 'Connection: close',
+    'User-Agent: TripPaintingOfflineMaps (+https://github.com/OhHyunSeo/travel-visit-tracker)',
+}
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2) + '\n')
+
+
+class Fixture(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self, keys, resources):
+        self.keys = keys
+        self.resources = resources
+        self.requests = []
+        self.errors = []
+        self.lock = threading.Lock()
+        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.tls.load_cert_chain(keys / 'fixture.pem', keys / 'fixture.key')
+        self.tls.set_alpn_protocols(['http/1.1'])
+        self.tls.set_servername_callback(
+            lambda _connection, hostname, _context: None if hostname == HOST else ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME)
+        super().__init__(('127.0.0.1', 0), Request)
+
+    def snapshot(self):
+        with self.lock:
+            return {'requests': list(self.requests), 'errors': list(self.errors)}
+
+
+class Request(socketserver.BaseRequestHandler):
+    def handle(self):
+        site = self.server
+        try:
+            self.request.settimeout(4)
+            with site.tls.wrap_socket(self.request, server_side=True) as connection:
+                require(connection.selected_alpn_protocol() == 'http/1.1', 'unexpected application protocol')
+                raw = bytearray()
+                while not raw.endswith(b'\r\n\r\n') and len(raw) < 8192:
+                    part = connection.recv(8192 - len(raw))
+                    require(part, 'unexpected EOF in request headers')
+                    raw.extend(part)
+                line, *headers, end, extra = raw.decode('ascii').split('\r\n')
+                verb, path, protocol = line.split(' ')
+                require((verb, protocol, end, extra) == ('GET', 'HTTP/1.1', '', '') and
+                        len(headers) == len(HEADERS) and set(headers) == HEADERS, 'unexpected request headers')
+                require(path in site.resources, 'unexpected map resource')
+                content_type, body = site.resources[path]
+                connection.sendall((f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n'
+                                    f'Content-Type: {content_type}\r\nConnection: close\r\n'
+                                    'Cache-Control: max-age=3600\r\n\r\n').encode('ascii') + body)
+                with site.lock:
+                    site.requests.append(path)
+                try:
+                    connection.unwrap().close()
+                except OSError:
+                    pass
+        except (OSError, UnicodeError, ValueError, RuntimeError) as error:
+            with site.lock:
+                site.errors.append(str(error))
+
+
+def run(*command, timeout=30):
+    return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout).stdout.strip()
+
+
+def configured_run(source, variables):
+    data = plistlib.loads(source.read_bytes())
+    if 'TestConfigurations' in data:
+        targets = [target for config in data['TestConfigurations'] for target in config['TestTargets']]
+    else:
+        targets = [value for name, value in data.items() if name == TARGET]
+    require(len(targets) == 1 and targets[0].get('IsUITestBundle') is True and
+            targets[0].get('UITargetAppPath') == '__TESTROOT__/Debug-iphonesimulator/TripPainting.app',
+            'test configuration does not select the isolated app')
+    targets[0].setdefault('EnvironmentVariables', {}).update(variables)
+    path = source.parent / f'settings-{uuid.uuid4().hex}.xctestrun'
+    path.write_bytes(plistlib.dumps(data))
+    return path
+
+
+def unique_file(container, name):
+    paths = list(container.rglob(name))
+    require(len(paths) == 1 and paths[0].resolve().is_relative_to(container), f'wrong {name} location')
+    return paths[0]
+
+
+def sqlite_rows(database, query):
+    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+        require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)], f'invalid {database.name}')
+        return db.execute(query).fetchall()
+
+
+def inspect(container):
+    launched = json.loads((container / 'Documents/settings-launch.json').read_bytes())
+    app = unique_file(container, 'trip-painting-background-maps-v1.db')
+    sdk = container / 'Library/Application Support' / BUNDLE / '.mapbox/cache.db'
+    require(sdk.is_file() and sdk.resolve().is_relative_to(container), 'missing isolated SDK database')
+    [(metadata, pack_id, style)] = sqlite_rows(app, 'SELECT metadata,pack_id,style_json FROM background_map_operation')
+    budget = list((container / 'Documents/fixture-ledgers').glob('*/request-budget-v1.sqlite'))
+    require(all(item.resolve().is_relative_to(container) for item in budget), 'budget escaped the isolated app')
+    return {
+        'pid': launched['pid'], 'packId': pack_id, 'operationId': json.loads(metadata)['operationId'],
+        'plan': json.loads(json.loads(metadata)['plan']), 'style': style,
+        'regions': sqlite_rows(sdk, 'SELECT id FROM regions'),
+        'tiles': sqlite_rows(sdk, 'SELECT region_id,tile_id FROM region_tiles ORDER BY region_id,tile_id'),
+        'resources': sqlite_rows(sdk, 'SELECT region_id,resource_id FROM region_resources ORDER BY region_id,resource_id'),
+        'budget': [sqlite_rows(path, 'SELECT tile_attempts,reserved_bytes FROM request_budget') for path in budget],
+    }
+
+
+def visible_map(attachments):
+    manifest = json.loads((attachments / 'manifest.json').read_bytes())
+    images = [entry for test in manifest for entry in test['attachments']
+              if 'Saved Map After Offline Restart' in entry.get('suggestedHumanReadableName', '')]
+    require(len(images) == 1, 'missing the offline map screenshot')
+    file = (attachments / images[0]['exportedFileName']).resolve()
+    require(file.is_relative_to(attachments.resolve()), 'screenshot is outside the owned attachments')
+    with Image.open(file) as screenshot:
+        width, height = screenshot.size
+        central = screenshot.crop((width // 4, height // 4, width * 3 // 4, height * 3 // 4)).convert('RGB')
+        pixels = sum(abs(r - 45) <= 3 and abs(g - 100) <= 3 and abs(b - 233) <= 3
+                     for r, g, b in central.getdata())
+    require(pixels >= central.width * central.height * 0.05, 'the offline screenshot did not show the synthetic tile')
+    return pixels
+
+
+def verify_tests(test_run, output, device, resources, region, fixture=None):
+    mac_environment = ({
+        'TP_SETTINGS_PORT': str(fixture.server_address[1]),
+        'TP_SETTINGS_CERT': base64.b64encode((fixture.keys / 'fixture.der').read_bytes()).decode('ascii'),
+    } if fixture else None)
+    server = threading.Thread(target=fixture.serve_forever, daemon=True) if fixture else None
+    if server:
+        server.start()
+    stopped = False
+    try:
+        def phase(name):
+            variables = mac_environment or {'TP_SETTINGS_MODE': 'embedded-offline' if name == 'offline' else 'embedded-online'}
+            configured = configured_run(test_run, {**variables, 'TP_SETTINGS_REGION': region})
+            proof = output / f'{name}.xcresult'
+            try:
+                with (output / f'{name}.log').open('w') as log:
+                    subprocess.run([
+                        'xcodebuild', 'test-without-building', '-xctestrun', str(configured),
+                        '-destination', f'platform=iOS Simulator,id={device}', '-parallel-testing-enabled', 'NO',
+                        '-only-testing:' + TARGET + '/SettingsUITests/test' + name.capitalize(),
+                        '-resultBundlePath', str(proof),
+                    ], check=True, stdout=log, stderr=subprocess.STDOUT, timeout=200)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                with (output / f'{name}-runtime-private.log').open('w') as log:
+                    subprocess.run(['xcrun', 'simctl', 'spawn', device, 'log', 'show', '--last', '3m',
+                                    '--style', 'compact', '--predicate', 'process == "TripPainting"'],
+                                   check=False, stdout=log, stderr=subprocess.STDOUT, timeout=15)
+                raise
+            finally:
+                configured.unlink()
+            container = Path(run('xcrun', 'simctl', 'get_app_container', device, BUNDLE, 'data')).resolve()
+            device_root = Path.home() / 'Library/Developer/CoreSimulator/Devices' / device
+            require(container.is_relative_to(device_root.resolve()), 'app data is outside the owned simulator')
+            data = inspect(container)
+            write_json(output / f'{name}-storage.json', data)
+            if fixture:
+                return data, fixture.snapshot(), fixture.server_address[1]
+
+            documents = container / 'Documents'
+            launch = json.loads((documents / 'settings-launch.json').read_bytes())
+            require(launch['mode'] == variables['TP_SETTINGS_MODE'] and launch['listening'] is (name != 'offline'),
+                    'the embedded listener did not match the test phase')
+            wire = json.loads((documents / 'settings-loopback-traffic.json').read_bytes())
+            return data, {'requests': wire['requests'], 'errors': wire['rejections']}, int((documents / 'settings-loopback-port.txt').read_text())
+
+        prepared, before, _ = phase('prepare')
+        require(prepared['packId'] and len(prepared['regions']) == 1 and not prepared['tiles'] and
+                not prepared['budget'] and not before['requests'] and not before['errors'],
+                'preparing the pack consumed network or did not bind the SDK region')
+        downloaded, wire, port = phase('download')
+        write_json(output / 'server.json', wire)
+        require(not wire['errors'] and Counter(wire['requests']) == Counter(resources.keys()), 'wrong download requests')
+        require(downloaded['packId'] == prepared['packId'] and downloaded['plan'] == prepared['plan'] and
+                len(downloaded['regions']) == len(downloaded['tiles']) == 1 and downloaded['budget'] == [[(1, 20_480)]],
+                'invalid completed pack or ledger')
+        if fixture:
+            fixture.shutdown()
+            fixture.server_close()
+            server.join(timeout=5)
+        stopped = True
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=1):
+                raise RuntimeError('the fixture still accepts connections')
+        except ConnectionRefusedError:
+            pass
+
+        reopened, offline_wire, reopened_port = phase('offline')
+        require(downloaded.pop('pid') != reopened.pop('pid') and downloaded == reopened and
+                offline_wire == wire and reopened_port == port,
+                'storage changed after offline relaunch')
+        run('xcrun', 'xcresulttool', 'export', 'attachments', '--path', str(output / 'offline.xcresult'),
+            '--output-path', str(output / 'offline-attachments'))
+        colored = visible_map(output / 'offline-attachments')
+        write_json(output / 'summary.json', {'passed': True, 'regionId': reopened['plan']['regionId'],
+                 'zoomRange': [reopened['plan']['minZoom'], reopened['plan']['maxZoom']],
+                 'fixtureLocation': 'mac' if fixture else 'embedded',
+                 'prepareRequests': 0, 'downloadRequests': len(wire['requests']), 'offlineRender': True,
+                 'offlineTileColorPixels': colored, 'tiles': len(reopened['tiles']), 'budget': reopened['budget']})
+    finally:
+        if fixture and not stopped:
+            fixture.shutdown()
+            fixture.server_close()
+            server.join(timeout=5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', type=Path)
+    parser.add_argument('region_name')
+    parser.add_argument('results', type=Path)
+    parser.add_argument('--embedded', action='store_true', help='use the bundled server instead of opening a Mac server')
+    args = parser.parse_args()
+    stage = args.stage.resolve()
+    require(stage.parent == (HERE / '.build').resolve(), 'expected an isolated settings build')
+    product = stage / 'DerivedData/Build/Products'
+    [test_run] = product.glob('MapSettingsQA*.xctestrun')
+    app = product / 'Debug-iphonesimulator/TripPainting.app'
+    require(plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier'] == BUNDLE,
+            'the target is not the settings test app')
+    require(args.embedded == (app / 'SettingsFixtureResources.json').is_file(), 'the build does not match the requested fixture mode')
+    catalog = json.loads((stage / 'product-source/data/reviewed-background-map.json').read_bytes())
+    resources = pack_resources(catalog)
+    output = args.results.resolve()
+    output.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix='tp-map-settings-key-') as directory:
+        keys = Path(directory)
+        device = str(uuid.UUID(run('xcrun', 'simctl', 'create', f'Trip Painting Settings QA {uuid.uuid4().hex[:8]}', DEVICE, RUNTIME))).upper()
+        try:
+            run('xcrun', 'simctl', 'boot', device, timeout=60)
+            run('xcrun', 'simctl', 'bootstatus', device, '-b', timeout=165)
+            if args.embedded:
+                verify_tests(test_run, output, device, resources, args.region_name)
+            else:
+                make_certificate(keys, 'fixture', 'DNS:' + HOST)
+                with Fixture(keys, resources) as fixture:
+                    verify_tests(test_run, output, device, resources, args.region_name, fixture)
+        finally:
+            subprocess.run(['xcrun', 'simctl', 'shutdown', device], check=False, capture_output=True, timeout=60)
+            run('xcrun', 'simctl', 'delete', device, timeout=60)
+            (output / 'simulator-removed.txt').write_text('yes\n')
+
+
+if __name__ == '__main__':
+    main()
