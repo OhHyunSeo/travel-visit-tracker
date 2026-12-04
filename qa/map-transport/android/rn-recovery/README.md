@@ -377,11 +377,24 @@ python3 -B qa/map-transport/android/verify_second_tile_hold.py \
   JAVA FIXTURE_P12 FIXTURE_DER EVIDENCE
 ```
 
-This check exercises the actual host-side HTTPS fixture. A device trial also
-needs a QA entry that calls the Android MapLibre pause and resume functions for
-the saved UUID. Observe pause before the fixture client's existing five-second
-call deadline. Check a fresh SDK status, the partial data and the request
-journal on both sides of the quiet interval. Confirm which held connection
-terminates before allowing a retry. The current three-connection relay covers
-style and two tile requests. A cancelled tile requiring another connection needs
-an explicitly bounded retry phase before the full device trial can run.
+For the device trial, stage the fixed product source and locked dependencies as
+above. Use `pause-resume-index.js` as `index.js`, and create `pause-seed.json`
+from the earlier row fixture's synthetic `metadata` and `styleJson`. The fixture
+creates a fresh SDK region and saves its UUID. Export and sign the Hermes QA
+bundle with the existing native row APK and fixture certificate.
+
+```sh
+python3 -B qa/map-transport/android/pause_resume_trial.py \
+  SDK PAUSE_APK APK_SHA256 TRACED_ROW_RELAY JAVA FIXTURE_P12 EVIDENCE
+```
+
+The host sends the pause signal to the owned app only after the HTTPS fixture
+reports that it has withheld the southern tile. The app waits for one completed
+tile and calls the real MapLibre Android pause method. The runner checks the
+fresh inactive status and that the held connection starts closing from the app
+side within five seconds of the earlier tile call. It also requires unchanged
+request and journal counts during a 0.75-second quiet interval. The resume phase
+uses the same process, pack, port and certificate with a separate relay that
+accepts one connection. Only the southern tile may be requested. The runner
+checks the previous journal prefix and northern tile, adds exactly one
+reservation and reopens the completed pack with Android connectivity disabled.

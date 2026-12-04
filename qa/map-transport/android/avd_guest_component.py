@@ -177,7 +177,8 @@ def query_boot_property(key_path):
         return stream_output(connection, remote, 32, time.monotonic() + 10).strip() == b'1'
 
 
-def install_fixture(key_path, apk, *, expected_hash=FIXTURE_APK_SHA256, rn_recovery=False, rn_product_tab=False):
+def install_fixture(key_path, apk, *, expected_hash=FIXTURE_APK_SHA256, rn_recovery=False, rn_product_tab=False,
+                    upload_timeout=None):
     # Reuse the smoke suite's checks for exact package identity and installed bytes.
     sys.path.append(str(Path(__file__).with_name('sdk-smoke')))
     from capture_device import PACKAGE, check_installed_apk
@@ -218,7 +219,8 @@ def install_fixture(key_path, apk, *, expected_hash=FIXTURE_APK_SHA256, rn_recov
         with socket.create_connection(('127.0.0.1', ADB_PORT), timeout=7) as connection:
             authenticate(connection, key)
             remote = open_stream(connection, f'exec:cmd package install -t -S {len(data)}'.encode('ascii'))
-            return_stream(connection, remote, data, time.monotonic() + (120 if rn_recovery else 90))
+            upload_seconds = upload_timeout if upload_timeout is not None else (120 if rn_recovery else 90)
+            return_stream(connection, remote, data, time.monotonic() + upload_seconds)
             connection.settimeout(45)
             if stream_output(connection, remote, 4096, time.monotonic() + 45).strip() != b'Success':
                 raise ValueError('Guest package manager did not accept the fixture APK')
