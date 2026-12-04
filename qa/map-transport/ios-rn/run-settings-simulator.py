@@ -11,74 +11,28 @@ import socket
 import socketserver
 import sqlite3
 import ssl
-import struct
 import subprocess
-import sys
 import tempfile
 import threading
-from urllib.parse import urlsplit
 import uuid
-import zlib
 from PIL import Image
+from settings_fixture import HOST, make_certificate, pack_resources, require
 
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / 'ios'))
-from test_tls_exchange import make_certificate
 
 BUNDLE = 'app.trippainting.rnmapsettingsqa'
 DEVICE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
 RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-26-2'
 TARGET = 'MapSettingsUITests'
-HOST = 'tiles.openfreemap.org'
 HEADERS = {
     f'Host: {HOST}', 'Accept-Encoding: identity', 'Connection: close',
     'User-Agent: TripPaintingOfflineMaps (+https://github.com/OhHyunSeo/travel-visit-tracker)',
 }
 
 
-def require(condition, reason):
-    if not condition:
-        raise RuntimeError(reason)
-
-
 def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + '\n')
-
-
-def varint(value):
-    encoded = bytearray()
-    while value >= 128:
-        encoded.append((value & 127) | 128)
-        value >>= 7
-    return bytes(encoded) + bytes([value])
-
-
-def protobuf_bytes(field, body):
-    return varint(field * 8 + 2) + varint(len(body)) + body
-
-
-def pack_resources(catalog):
-    style = json.loads(catalog['rawStyle'])
-    tile = json.loads(catalog['rawTileJson'])
-    sprite, vector = urlsplit(style['sprite']), urlsplit(tile['tiles'][0])
-    require(all(url.scheme == 'https' and url.netloc == HOST and not url.query and not url.fragment
-                for url in (sprite, vector)), 'unexpected fixture resource URLs')
-    require(len(catalog['regions']) == 1 and catalog['regions'][0]['minZoom'] == 8 and
-            catalog['regions'][0]['regionId'] == 'gb:91817680B43621567480447', 'wrong synthetic settings region')
-    geometry = b''.join(varint(x) for x in (9, 0, 0, 26, 8192, 0, 0, 8192, 8191, 0, 15))
-    feature = varint(24) + varint(3) + protobuf_bytes(4, geometry)
-    layer = protobuf_bytes(1, b'land') + protobuf_bytes(2, feature) + varint(40) + varint(4096) + b'\x78\x02'
-    def chunk(kind, body):
-        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
-    size = 256
-    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 6, 0, 0, 0))
-           + chunk(b'IDAT', zlib.compress(b'\0' * ((1 + 4 * size) * size))) + chunk(b'IEND', b''))
-    resources = {vector.path.replace('{z}/{x}/{y}', '8/219/98'): ('application/x-protobuf', protobuf_bytes(3, layer))}
-    for scale in ('', '@2x'):
-        resources[sprite.path + scale + '.png'] = ('image/png', png)
-        resources[sprite.path + scale + '.json'] = ('application/json', b'{}')
-    return resources
 
 
 class Fixture(socketserver.ThreadingTCPServer):
@@ -200,17 +154,19 @@ def visible_map(attachments):
     return pixels
 
 
-def verify_tests(test_run, output, device, fixture, region):
-    port = fixture.server_address[1]
-    configured = configured_run(test_run, {
-        'TP_SETTINGS_PORT': str(port), 'TP_SETTINGS_REGION': region,
+def verify_tests(test_run, output, device, resources, region, fixture=None):
+    mac_environment = ({
+        'TP_SETTINGS_PORT': str(fixture.server_address[1]),
         'TP_SETTINGS_CERT': base64.b64encode((fixture.keys / 'fixture.der').read_bytes()).decode('ascii'),
-    })
-    server = threading.Thread(target=fixture.serve_forever, daemon=True)
-    server.start()
+    } if fixture else None)
+    server = threading.Thread(target=fixture.serve_forever, daemon=True) if fixture else None
+    if server:
+        server.start()
     stopped = False
     try:
         def phase(name):
+            variables = mac_environment or {'TP_SETTINGS_MODE': 'embedded-offline' if name == 'offline' else 'embedded-online'}
+            configured = configured_run(test_run, {**variables, 'TP_SETTINGS_REGION': region})
             proof = output / f'{name}.xcresult'
             try:
                 with (output / f'{name}.log').open('w') as log:
@@ -226,27 +182,37 @@ def verify_tests(test_run, output, device, fixture, region):
                                     '--style', 'compact', '--predicate', 'process == "TripPainting"'],
                                    check=False, stdout=log, stderr=subprocess.STDOUT, timeout=15)
                 raise
+            finally:
+                configured.unlink()
             container = Path(run('xcrun', 'simctl', 'get_app_container', device, BUNDLE, 'data')).resolve()
             device_root = Path.home() / 'Library/Developer/CoreSimulator/Devices' / device
             require(container.is_relative_to(device_root.resolve()), 'app data is outside the owned simulator')
             data = inspect(container)
             write_json(output / f'{name}-storage.json', data)
-            return data
+            if fixture:
+                return data, fixture.snapshot(), fixture.server_address[1]
 
-        prepared = phase('prepare')
+            documents = container / 'Documents'
+            launch = json.loads((documents / 'settings-launch.json').read_bytes())
+            require(launch['mode'] == variables['TP_SETTINGS_MODE'] and launch['listening'] is (name != 'offline'),
+                    'the embedded listener did not match the test phase')
+            wire = json.loads((documents / 'settings-loopback-traffic.json').read_bytes())
+            return data, {'requests': wire['requests'], 'errors': wire['rejections']}, int((documents / 'settings-loopback-port.txt').read_text())
+
+        prepared, before, _ = phase('prepare')
         require(prepared['packId'] and len(prepared['regions']) == 1 and not prepared['tiles'] and
-                not prepared['budget'] and fixture.snapshot() == {'requests': [], 'errors': []},
+                not prepared['budget'] and not before['requests'] and not before['errors'],
                 'preparing the pack consumed network or did not bind the SDK region')
-        downloaded = phase('download')
-        wire = fixture.snapshot()
+        downloaded, wire, port = phase('download')
         write_json(output / 'server.json', wire)
-        require(not wire['errors'] and Counter(wire['requests']) == Counter(fixture.resources.keys()), 'wrong download requests')
+        require(not wire['errors'] and Counter(wire['requests']) == Counter(resources.keys()), 'wrong download requests')
         require(downloaded['packId'] == prepared['packId'] and downloaded['plan'] == prepared['plan'] and
                 len(downloaded['regions']) == len(downloaded['tiles']) == 1 and downloaded['budget'] == [[(1, 20_480)]],
                 'invalid completed pack or ledger')
-        fixture.shutdown()
-        fixture.server_close()
-        server.join(timeout=5)
+        if fixture:
+            fixture.shutdown()
+            fixture.server_close()
+            server.join(timeout=5)
         stopped = True
         try:
             with socket.create_connection(('127.0.0.1', port), timeout=1):
@@ -254,22 +220,23 @@ def verify_tests(test_run, output, device, fixture, region):
         except ConnectionRefusedError:
             pass
 
-        reopened = phase('offline')
-        require(downloaded.pop('pid') != reopened.pop('pid') and downloaded == reopened,
+        reopened, offline_wire, reopened_port = phase('offline')
+        require(downloaded.pop('pid') != reopened.pop('pid') and downloaded == reopened and
+                offline_wire == wire and reopened_port == port,
                 'storage changed after offline relaunch')
         run('xcrun', 'xcresulttool', 'export', 'attachments', '--path', str(output / 'offline.xcresult'),
             '--output-path', str(output / 'offline-attachments'))
         colored = visible_map(output / 'offline-attachments')
         write_json(output / 'summary.json', {'passed': True, 'regionId': reopened['plan']['regionId'],
                  'zoomRange': [reopened['plan']['minZoom'], reopened['plan']['maxZoom']],
+                 'fixtureLocation': 'mac' if fixture else 'embedded',
                  'prepareRequests': 0, 'downloadRequests': len(wire['requests']), 'offlineRender': True,
                  'offlineTileColorPixels': colored, 'tiles': len(reopened['tiles']), 'budget': reopened['budget']})
     finally:
-        if not stopped:
+        if fixture and not stopped:
             fixture.shutdown()
             fixture.server_close()
             server.join(timeout=5)
-        configured.unlink()
 
 
 def main():
@@ -277,6 +244,7 @@ def main():
     parser.add_argument('stage', type=Path)
     parser.add_argument('region_name')
     parser.add_argument('results', type=Path)
+    parser.add_argument('--embedded', action='store_true', help='use the bundled server instead of opening a Mac server')
     args = parser.parse_args()
     stage = args.stage.resolve()
     require(stage.parent == (HERE / '.build').resolve(), 'expected an isolated settings build')
@@ -285,19 +253,23 @@ def main():
     app = product / 'Debug-iphonesimulator/TripPainting.app'
     require(plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier'] == BUNDLE,
             'the target is not the settings test app')
+    require(args.embedded == (app / 'SettingsFixtureResources.json').is_file(), 'the build does not match the requested fixture mode')
     catalog = json.loads((stage / 'product-source/data/reviewed-background-map.json').read_bytes())
     resources = pack_resources(catalog)
     output = args.results.resolve()
     output.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='tp-map-settings-key-') as directory:
         keys = Path(directory)
-        make_certificate(keys, 'fixture', 'DNS:' + HOST)
         device = str(uuid.UUID(run('xcrun', 'simctl', 'create', f'Trip Painting Settings QA {uuid.uuid4().hex[:8]}', DEVICE, RUNTIME))).upper()
         try:
             run('xcrun', 'simctl', 'boot', device, timeout=60)
             run('xcrun', 'simctl', 'bootstatus', device, '-b', timeout=165)
-            with Fixture(keys, resources) as fixture:
-                verify_tests(test_run, output, device, fixture, args.region_name)
+            if args.embedded:
+                verify_tests(test_run, output, device, resources, args.region_name)
+            else:
+                make_certificate(keys, 'fixture', 'DNS:' + HOST)
+                with Fixture(keys, resources) as fixture:
+                    verify_tests(test_run, output, device, resources, args.region_name, fixture)
         finally:
             subprocess.run(['xcrun', 'simctl', 'shutdown', device], check=False, capture_output=True, timeout=60)
             run('xcrun', 'simctl', 'delete', device, timeout=60)

@@ -41,6 +41,19 @@ python3 -B qa/map-transport/ios-rn/run-settings-simulator.py \
 
 검사 도구가 새 시뮬레이터를 만들고 종료 후 정리합니다. 준비 단계의 요청 0건, 다운로드 요청 5건, 다시 열었을 때 같은 팩·타일·장부와 합성 타일 색을 확인합니다. 결과 폴더에 UI 검사 로그와 스크린샷, SQLite 대조를 남깁니다.
 
+### 시험 앱 안에서 서버 열기
+
+빌드 명령의 끝에 `--embedded-settings`를 붙이면 시험 앱이 자체 로컬 서버를 포함합니다. 실행 도구에는 `--embedded`를 붙입니다. 화면과 판정 기준은 앞 시험과 같습니다. 서버는 앱의 127.0.0.1에서만 열리고, 인증서는 시험 프로세스에만 적용됩니다. 오프라인 단계에서는 서버를 열지 않은 새 프로세스로 지도를 다시 봅니다.
+
+별도 iPhone 빌드도 같은 방식을 씁니다. 케이블로 연결된 기기가 준비되면 아래의 시험 전용 앱을 서명해 사용합니다.
+
+```sh
+APPLE_TEAM_ID="$QA_TEAM" bash qa/map-transport/ios-rn/build-ios.sh iphoneos map-settings-device \
+  --settings-catalog "$PWD/qa/map-transport/ios-rn/settings-catalog.fixture.json" --embedded-settings
+```
+
+기기에서 실행할 때 앱 식별자는 `app.trippainting.rnmapdevicesettingsqa`입니다. `devicectl device process launch`의 `--environment-variables`에 `{"TP_SETTINGS_MODE":"embedded-online"}`을 넘겨 화면의 준비·다운로드를 검사합니다. 종료 후 `embedded-offline`으로 앱을 다시 열어 같은 팩이 표시되는지 확인합니다. 시험용 인증서는 빌드마다 만들며 유효 기간은 하루입니다. 원본 인증서 키와 시험 앱의 저장 기록은 로컬에만 둡니다.
+
 ## iPhone 실기기에서 확인
 
 같은 소스를 개발용으로 서명합니다. 기존 여행색칠과 다른 앱 식별자를 씁니다. 시험 앱을 연결한 iPhone에 설치한 뒤, Mac과 iPhone을 같은 네트워크에 연결하고 iPhone의 잠금을 해제합니다.

@@ -7,6 +7,7 @@ import UIKit
 @main
 final class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
   private var reactDelegate: TrialReactDelegate?
+  private var embeddedFixture: SettingsEmbeddedFixture?
   var reactNativeFactory: RCTReactNativeFactory?
   var window: UIWindow?
   let reactNativeFactoryModuleName = "TPRNMapQA"
@@ -23,13 +24,10 @@ final class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
   }
 
   private func configureSettingsFixture() -> Bool {
-    #if TP_MAP_TRANSPORT_FIXTURE && targetEnvironment(simulator)
+    #if TP_MAP_TRANSPORT_FIXTURE
     let environment = ProcessInfo.processInfo.environment
-    guard Bundle.main.bundleIdentifier == "app.trippainting.rnmapsettingsqa",
-          let port = environment["TP_SETTINGS_PORT"].flatMap(UInt16.init), port >= 1024,
-          let encoded = environment["TP_SETTINGS_CERT"], encoded.utf8.count <= 8192,
-          let certificate = Data(base64Encoded: encoded),
-          let anchor = SecCertificateCreateWithData(nil, certificate as CFData),
+    let mode = environment["TP_SETTINGS_MODE"] ?? "mac-fixture"
+    guard ["app.trippainting.rnmapsettingsqa", "app.trippainting.rnmapdevicesettingsqa"].contains(Bundle.main.bundleIdentifier ?? ""),
           let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
     else { return false }
     let ledgers = documents.appendingPathComponent("fixture-ledgers", isDirectory: true)
@@ -38,17 +36,51 @@ final class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
       try FileManager.default.createDirectory(at: ledgers, withIntermediateDirectories: true)
       TripPaintingMapBootstrap.setOfflineMapRequestsBlocked(true)
       guard TripPaintingMapBootstrap.configure(), TripPaintingMapBootstrap.isCacheOnly(),
+            let (port, anchor) = try fixtureEndpoint(mode: mode, environment: environment, documents: documents),
             TripPaintingMapProvisioning.configureFixtureStart(port: port, ledgerRoot: ledgers, tlsCertificate: anchor)
-      else { return false }
-      try JSONSerialization.data(withJSONObject: ["pid": ProcessInfo.processInfo.processIdentifier])
+      else { embeddedFixture?.stop(); return false }
+      try JSONSerialization.data(withJSONObject: ["pid": ProcessInfo.processInfo.processIdentifier, "mode": mode,
+                                                  "listening": embeddedFixture != nil])
         .write(to: launch, options: .atomic)
       return true
     } catch {
+      embeddedFixture?.stop()
       return false
     }
     #else
     return false
     #endif
+  }
+
+  private func fixtureEndpoint(mode: String, environment: [String: String], documents: URL) throws -> (UInt16, SecCertificate)? {
+    if mode == "mac-fixture" {
+      #if targetEnvironment(simulator)
+      guard let port = environment["TP_SETTINGS_PORT"].flatMap(UInt16.init), port >= 1024,
+            let encoded = environment["TP_SETTINGS_CERT"], encoded.utf8.count <= 8192,
+            let data = Data(base64Encoded: encoded), let certificate = SecCertificateCreateWithData(nil, data as CFData)
+      else { return nil }
+      return (port, certificate)
+      #else
+      return nil
+      #endif
+    }
+
+    let bundle = Bundle.main
+    guard let leaf = bundle.url(forResource: "SettingsFixture", withExtension: "der"),
+          let certificate = SecCertificateCreateWithData(nil, try Data(contentsOf: leaf) as CFData) else { return nil }
+    let portFile = documents.appendingPathComponent("settings-loopback-port.txt")
+    if mode == "embedded-offline" {
+      guard let port = UInt16(try String(contentsOf: portFile, encoding: .utf8)), port >= 1024 else { return nil }
+      return (port, certificate)
+    }
+    guard mode == "embedded-online", let identity = bundle.url(forResource: "SettingsFixture", withExtension: "p12"),
+          let resources = bundle.url(forResource: "SettingsFixtureResources", withExtension: "json") else { return nil }
+    let server = try SettingsEmbeddedFixture(identity: identity, leaf: leaf, resources: resources,
+      evidence: documents.appendingPathComponent("settings-loopback-traffic.json"))
+    let port = try server.start()
+    embeddedFixture = server
+    try String(port).write(to: portFile, atomically: true, encoding: .utf8)
+    return (port, certificate)
   }
 }
 

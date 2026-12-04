@@ -4,8 +4,13 @@ final class SettingsUITests: XCTestCase {
   private func launchTrial() throws -> XCUIApplication {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "app.trippainting.rnmapsettingsqa")
-    for key in ["TP_SETTINGS_PORT", "TP_SETTINGS_CERT"] {
-      app.launchEnvironment[key] = try XCTUnwrap(ProcessInfo.processInfo.environment[key])
+    let environment = ProcessInfo.processInfo.environment
+    if let mode = environment["TP_SETTINGS_MODE"] {
+      app.launchEnvironment["TP_SETTINGS_MODE"] = mode
+    } else {
+      for key in ["TP_SETTINGS_PORT", "TP_SETTINGS_CERT"] {
+        app.launchEnvironment[key] = try XCTUnwrap(environment[key])
+      }
     }
     app.launch()
     let settings = app.staticTexts["오프라인 배경 지도"]

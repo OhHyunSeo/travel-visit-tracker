@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+from settings_fixture import stage_embedded_resources
 
 
 HERE = Path(__file__).resolve().parent
@@ -15,6 +16,7 @@ ROOT = HERE.parents[2]
 PRODUCT = ROOT / 'travel_visit_tracker'
 BUNDLE = 'app.trippainting.rnmapqa'
 SETTINGS_BUNDLE = 'app.trippainting.rnmapsettingsqa'
+DEVICE_SETTINGS_BUNDLE = 'app.trippainting.rnmapdevicesettingsqa'
 
 
 def stage_settings_module_provider(ios, app):
@@ -22,13 +24,15 @@ def stage_settings_module_provider(ios, app):
     source = provider.read_text()
     marker = '#if EXPO_CONFIGURATION_DEBUG\n'
     if marker not in source or 'ExpoDevLauncherReactDelegateHandler.self' not in source:
-        raise RuntimeError('The generated Expo provider changed. Check the simulator settings registration.')
+        raise RuntimeError('The generated Expo provider changed. Check the settings app module registration.')
     # Keep the production module list, but do not let the Debug launcher replace the test screen.
     (app / 'QAExpoModulesProvider.swift').write_text(source.replace(marker, '#if false\n'))
 
 
-def stage(name, sdk, settings_catalog=None):
-    bundle = SETTINGS_BUNDLE if settings_catalog else BUNDLE
+def stage(name, sdk, settings_catalog=None, embedded=False):
+    bundle = BUNDLE
+    if settings_catalog:
+        bundle = DEVICE_SETTINGS_BUNDLE if sdk == 'iphoneos' else SETTINGS_BUNDLE
     build = HERE / '.build'
     build.mkdir(exist_ok=True)
     assert not build.is_symlink()
@@ -53,7 +57,11 @@ def stage(name, sdk, settings_catalog=None):
     if settings_catalog:
         stage_settings_module_provider(ios, app)
         shutil.copyfile(HERE / 'SettingsAppDelegate.swift', app / 'AppDelegate.swift')
-        shutil.copyfile(HERE / 'SettingsUITests.swift', ios / 'SettingsUITests.swift')
+        shutil.copyfile(HERE / 'SettingsEmbeddedFixture.swift', app / 'SettingsEmbeddedFixture.swift')
+        if sdk == 'iphonesimulator':
+            shutil.copyfile(HERE / 'SettingsUITests.swift', ios / 'SettingsUITests.swift')
+        if embedded:
+            stage_embedded_resources(settings_catalog, app)
     else:
         for name in ('AppDelegate.swift', 'TPRNBootstrap.h', 'TPRNBootstrap.m', 'QAExpoModulesProvider.swift'):
             shutil.copyfile(HERE / name, app / name)
@@ -79,6 +87,8 @@ def stage(name, sdk, settings_catalog=None):
     if settings_catalog:
         info['CFBundleURLTypes'] = [{'CFBundleURLSchemes': [bundle]}]
         config['scheme'] = bundle
+    if embedded:
+        del info['NSLocalNetworkUsageDescription']
     (app / 'Info.plist').write_bytes(plistlib.dumps(info))
     (target / 'app.json').write_text(json.dumps({'expo': config}))
     deps = json.loads((PRODUCT / 'package.json').read_text())['dependencies']
@@ -113,10 +123,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('name', help='name for a new owned QA staging directory')
     parser.add_argument('--sdk', choices=('iphonesimulator', 'iphoneos'), default='iphonesimulator')
-    parser.add_argument('--settings-catalog', type=Path, help='reviewed synthetic catalog for the simulator-only settings target')
+    parser.add_argument('--settings-catalog', type=Path, help='reviewed synthetic catalog for the settings target')
+    parser.add_argument('--embedded-settings', action='store_true', help='include a private, loopback-only server in the settings app')
     args = parser.parse_args()
     if not args.name.isascii() or not args.name.replace('-', '').isalnum():
         parser.error('use an ASCII name with letters, digits and hyphens')
-    if args.settings_catalog and (args.sdk != 'iphonesimulator' or not args.settings_catalog.is_file()):
-        parser.error('the settings target requires a local catalog and the simulator SDK')
-    stage(args.name, args.sdk, args.settings_catalog)
+    if args.settings_catalog and not args.settings_catalog.is_file():
+        parser.error('the settings target requires a local catalog')
+    if args.embedded_settings and not args.settings_catalog:
+        parser.error('the embedded fixture requires a local catalog')
+    if args.settings_catalog and args.sdk == 'iphoneos' and not args.embedded_settings:
+        parser.error('the device settings target requires the embedded fixture')
+    stage(args.name, args.sdk, args.settings_catalog, args.embedded_settings)

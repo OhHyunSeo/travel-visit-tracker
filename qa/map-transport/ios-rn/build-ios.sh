@@ -27,12 +27,19 @@ target_args=()
 scheme=TripPainting
 action=build
 if [[ $# -gt 2 ]]; then
-  [[ $# == 4 && "$3" == --settings-catalog && "$sdk" == iphonesimulator ]]
+  [[ "$3" == --settings-catalog && ( $# == 4 || ( $# == 5 && "$5" == --embedded-settings ) ) ]]
   stage_args=(--settings-catalog "$4")
-  target_args=(settings)
-  scheme=MapSettingsQA
-  action=build-for-testing
-  signing+=("ARCHS=$(uname -m)")
+  if [[ $# == 5 ]]; then stage_args+=(--embedded-settings); fi
+  if [[ "$sdk" == iphoneos ]]; then
+    [[ $# == 5 ]]
+    target_args=(device-settings)
+    scheme=MapSettingsDeviceQA
+  else
+    target_args=(settings)
+    scheme=MapSettingsQA
+    action=build-for-testing
+    signing+=("ARCHS=$(uname -m)")
+  fi
 fi
 stage_dir="$(python3 -B "$qa_dir/stage.py" "$stage_name" --sdk "$sdk" "${stage_args[@]}")"
 "${TP_RN_RUBY:-ruby}" "$qa_dir/configure-project.rb" "$stage_dir/ios" "${target_args[@]}"
