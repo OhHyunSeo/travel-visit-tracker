@@ -14,9 +14,21 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PRODUCT = ROOT / 'travel_visit_tracker'
 BUNDLE = 'app.trippainting.rnmapqa'
+SETTINGS_BUNDLE = 'app.trippainting.rnmapsettingsqa'
 
 
-def stage(name, sdk):
+def stage_settings_module_provider(ios, app):
+    provider = ios / 'Pods/Target Support Files/Pods-TripPainting/ExpoModulesProvider.swift'
+    source = provider.read_text()
+    marker = '#if EXPO_CONFIGURATION_DEBUG\n'
+    if marker not in source or 'ExpoDevLauncherReactDelegateHandler.self' not in source:
+        raise RuntimeError('The generated Expo provider changed. Check the simulator settings registration.')
+    # Keep the production module list, but do not let the Debug launcher replace the test screen.
+    (app / 'QAExpoModulesProvider.swift').write_text(source.replace(marker, '#if false\n'))
+
+
+def stage(name, sdk, settings_catalog=None):
+    bundle = SETTINGS_BUNDLE if settings_catalog else BUNDLE
     build = HERE / '.build'
     build.mkdir(exist_ok=True)
     assert not build.is_symlink()
@@ -38,15 +50,21 @@ def stage(name, sdk):
 
     app = ios / 'TripPainting'
     shutil.copyfile(app / 'AppDelegate.swift', target / 'ProductAppDelegate.swift')
-    for name in ('AppDelegate.swift', 'TPRNBootstrap.h', 'TPRNBootstrap.m', 'QAExpoModulesProvider.swift'):
-        shutil.copyfile(HERE / name, app / name)
-    for name in ('TPTransport.h', 'TPTransport.m', 'TPHTTPExchange.h', 'TPHTTPExchange.m'):
-        shutil.copyfile(HERE.parent / 'ios' / name, app / name)
-    (app / 'TripPainting-Bridging-Header.h').write_text('#import "TPRNBootstrap.h"\n')
+    if settings_catalog:
+        stage_settings_module_provider(ios, app)
+        shutil.copyfile(HERE / 'SettingsAppDelegate.swift', app / 'AppDelegate.swift')
+        shutil.copyfile(HERE / 'SettingsUITests.swift', ios / 'SettingsUITests.swift')
+    else:
+        for name in ('AppDelegate.swift', 'TPRNBootstrap.h', 'TPRNBootstrap.m', 'QAExpoModulesProvider.swift'):
+            shutil.copyfile(HERE / name, app / name)
+        for name in ('TPTransport.h', 'TPTransport.m', 'TPHTTPExchange.h', 'TPHTTPExchange.m'):
+            shutil.copyfile(HERE.parent / 'ios' / name, app / name)
+    (app / 'TripPainting-Bridging-Header.h').write_text('' if settings_catalog else '#import "TPRNBootstrap.h"\n')
     (app / 'TripPainting.entitlements').unlink()
     (ios / '.xcode.env').write_text('export NODE_BINARY="${TP_RN_NODE:?Set TP_RN_NODE}"\n')
-    (app / 'Info.plist').write_bytes(plistlib.dumps({
-        'CFBundleDisplayName': 'React Native 지도 시험', 'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)',
+    info = {
+        'CFBundleDisplayName': '지도 설정 시험' if settings_catalog else 'React Native 지도 시험',
+        'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)',
         'CFBundleExecutable': '$(EXECUTABLE_NAME)', 'CFBundlePackageType': 'APPL',
         'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleName': '$(PRODUCT_NAME)',
         'CFBundleShortVersionString': '0.1.0', 'CFBundleVersion': '1',
@@ -56,24 +74,38 @@ def stage(name, sdk):
             'UISceneConfigurations': {'UIWindowSceneSessionRoleApplication': [{
                 'UISceneDelegateClassName': 'TPRNQAScene', 'UISceneConfigurationName': 'QA',
             }]}},
-    }))
-    (target / 'app.json').write_text(json.dumps({'expo': {'name': 'RN Map QA', 'slug': 'rn-map-qa',
-                                                        'ios': {'bundleIdentifier': BUNDLE}}}))
+    }
+    config = {'name': 'RN Map QA', 'slug': 'rn-map-qa', 'ios': {'bundleIdentifier': bundle}}
+    if settings_catalog:
+        info['CFBundleURLTypes'] = [{'CFBundleURLSchemes': [bundle]}]
+        config['scheme'] = bundle
+    (app / 'Info.plist').write_bytes(plistlib.dumps(info))
+    (target / 'app.json').write_text(json.dumps({'expo': config}))
     deps = json.loads((PRODUCT / 'package.json').read_text())['dependencies']
+    modules = ['expo', 'expo-constants', 'expo-sqlite', 'react', 'react-native', '@maplibre/maplibre-react-native']
+    if settings_catalog:
+        modules += ['expo-crypto', 'expo-linking', 'expo-router', 'react-native-safe-area-context', 'react-native-screens']
     (target / 'package.json').write_text(json.dumps({'name': 'trip-painting-rn-map-qa', 'version': '0.1.0',
-        'private': True, 'main': 'index.js', 'dependencies': {k: deps[k] for k in
-            ('expo', 'expo-constants', 'expo-sqlite', 'react', 'react-native', '@maplibre/maplibre-react-native')}}))
-    (target / 'product-source').symlink_to(PRODUCT / 'src', target_is_directory=True)
-    shutil.copyfile(HERE / 'pack-recovery.js', target / 'pack-recovery.js')
-    shutil.copyfile(HERE / 'index.js', target / 'index.js')
+        'private': True, 'main': 'index.js', 'dependencies': {key: deps[key] for key in modules}}))
+    if settings_catalog:
+        shutil.copytree(PRODUCT / 'src', target / 'product-source')
+        shutil.copyfile(settings_catalog, target / 'product-source' / 'data' / 'reviewed-background-map.json')
+        shutil.copyfile(HERE / 'settings-entry.js', target / 'index.js')
+        shutil.copytree(HERE / 'settings-routes', target / 'settings-routes')
+    else:
+        (target / 'product-source').symlink_to(PRODUCT / 'src', target_is_directory=True)
+        shutil.copyfile(HERE / 'pack-recovery.js', target / 'pack-recovery.js')
+        shutil.copyfile(HERE / 'index.js', target / 'index.js')
     (target / 'babel.config.js').write_text("module.exports = { presets: ['babel-preset-expo'] };\n")
-    (target / 'metro.config.js').write_text("""const fs = require('node:fs');
+    metro = """const fs = require('node:fs');
 const { getDefaultConfig } = require('expo/metro-config');
 const config = getDefaultConfig(__dirname);
 config.watchFolders = [...new Set([...config.watchFolders, fs.realpathSync('./node_modules'),
   fs.realpathSync('./product-source')])];
-module.exports = config;
-""")
+"""
+    if settings_catalog:
+        metro += 'config.transformer.unstable_allowRequireContext = true;\n'
+    (target / 'metro.config.js').write_text(metro + 'module.exports = config;\n')
     print(target)
 
 
@@ -81,7 +113,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('name', help='name for a new owned QA staging directory')
     parser.add_argument('--sdk', choices=('iphonesimulator', 'iphoneos'), default='iphonesimulator')
+    parser.add_argument('--settings-catalog', type=Path, help='reviewed synthetic catalog for the simulator-only settings target')
     args = parser.parse_args()
     if not args.name.isascii() or not args.name.replace('-', '').isalnum():
         parser.error('use an ASCII name with letters, digits and hyphens')
-    stage(args.name, args.sdk)
+    if args.settings_catalog and (args.sdk != 'iphonesimulator' or not args.settings_catalog.is_file()):
+        parser.error('the settings target requires a local catalog and the simulator SDK')
+    stage(args.name, args.sdk, args.settings_catalog)

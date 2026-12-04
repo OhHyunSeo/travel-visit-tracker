@@ -27,6 +27,20 @@ python3 -B qa/map-transport/ios-rn/run-simulator.py \
 
 같은 시뮬레이터 도구에 `--case pack-recovery`를 붙여 합성 지도 팩을 저장하고 복구를 확인할 수 있습니다.
 
+## 설정에서 고른 지도를 오프라인으로 다시 열기
+
+이 시험은 여행색칠의 지도 설정 컴포넌트와 준비·저장 코드를 사용합니다. 별도 앱의 설정에서 합성 지역을 선택하고 팩을 준비한 뒤 다운로드합니다. 서버를 끄고 새 앱 프로세스로 열어 실제 지도 렌더와 저장 기록을 확인합니다. 시험 목록과 Mac 안의 합성 HTTPS 서버를 사용합니다. iPhone 17 시뮬레이터, Xcode UI 검사 도구와 Python Pillow가 필요합니다.
+
+```sh
+bash qa/map-transport/ios-rn/build-simulator.sh map-settings-run \
+  --settings-catalog "$PWD/qa/map-transport/ios-rn/settings-catalog.fixture.json"
+python3 -B qa/map-transport/ios-rn/run-settings-simulator.py \
+  qa/map-transport/ios-rn/.build/map-settings-run Sokcho-si \
+  docs/test-results/map-settings-run
+```
+
+검사 도구가 새 시뮬레이터를 만들고 종료 후 정리합니다. 준비 단계의 요청 0건, 다운로드 요청 5건, 다시 열었을 때 같은 팩·타일·장부와 합성 타일 색을 확인합니다. 결과 폴더에 UI 검사 로그와 스크린샷, SQLite 대조를 남깁니다.
+
 ## iPhone 실기기에서 확인
 
 같은 소스를 개발용으로 서명합니다. 기존 여행색칠과 다른 앱 식별자를 씁니다. 시험 앱을 연결한 iPhone에 설치한 뒤, Mac과 iPhone을 같은 네트워크에 연결하고 iPhone의 잠금을 해제합니다.

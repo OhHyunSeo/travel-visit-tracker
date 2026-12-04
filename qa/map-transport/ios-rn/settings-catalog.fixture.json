@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "boundaryPackId": "KOR-ADM2-91817680",
+  "boundaryPackVersion": "2020-403f68a5def4",
+  "reference": {
+    "styleSha256": "77d0561c137bd0ae5338c444d21b55a67ec2943155c76bfbf88aa1abef5bf895",
+    "tileVersion": "20261202_000000_pt",
+    "tileJsonSha256": "174c902c65d1f0baf272ebc59ea1d5cb16d3a4c6cdf85b5e21e6426b75fa73bd"
+  },
+  "regions": [
+    {
+      "regionId": "gb:91817680B43621567480447",
+      "minZoom": 8,
+      "maxZoom": 10
+    }
+  ],
+  "rawStyle": "{\"version\":8,\"sources\":{\"ne2_shaded\":{\"type\":\"raster\",\"maxzoom\":6,\"tileSize\":256,\"tiles\":[\"https://tiles.openfreemap.org/natural_earth/ne2sr/{z}/{x}/{y}.png\"]},\"openmaptiles\":{\"type\":\"vector\",\"url\":\"https://tiles.openfreemap.org/planet\"}},\"glyphs\":\"https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf\",\"sprite\":\"https://tiles.openfreemap.org/sprites/candidate/ofm\",\"layers\":[{\"id\":\"qa-background\",\"type\":\"background\",\"paint\":{\"background-color\":\"#f5f2f6\"}},{\"id\":\"land\",\"type\":\"fill\",\"source\":\"openmaptiles\",\"source-layer\":\"land\",\"paint\":{\"fill-color\":\"#2d64e9\",\"fill-antialias\":false}}]}",
+  "rawTileJson": "{\"tilejson\":\"3.0.0\",\"tiles\":[\"https://tiles.openfreemap.org/planet/20261202_000000_pt/{z}/{x}/{y}.pbf\"],\"minzoom\":0,\"maxzoom\":14,\"bounds\":[-180,-85.05113,180,85.05113],\"attribution\":\"Test fixture\"}"
+}

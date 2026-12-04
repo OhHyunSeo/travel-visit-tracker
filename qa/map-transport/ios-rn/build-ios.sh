@@ -22,13 +22,25 @@ export PATH="$(dirname "$TP_RN_NODE"):$PATH"
 [[ "$("$TP_RN_NODE" --version)" == v24.21.0 ]]
 export CI=1 EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 EXPO_NO_DOTENV=1
 
-stage_dir="$(python3 -B "$qa_dir/stage.py" "$stage_name" --sdk "$sdk")"
-"${TP_RN_RUBY:-ruby}" "$qa_dir/configure-project.rb" "$stage_dir/ios"
+stage_args=()
+target_args=()
+scheme=TripPainting
+action=build
+if [[ $# -gt 2 ]]; then
+  [[ $# == 4 && "$3" == --settings-catalog && "$sdk" == iphonesimulator ]]
+  stage_args=(--settings-catalog "$4")
+  target_args=(settings)
+  scheme=MapSettingsQA
+  action=build-for-testing
+  signing+=("ARCHS=$(uname -m)")
+fi
+stage_dir="$(python3 -B "$qa_dir/stage.py" "$stage_name" --sdk "$sdk" "${stage_args[@]}")"
+"${TP_RN_RUBY:-ruby}" "$qa_dir/configure-project.rb" "$stage_dir/ios" "${target_args[@]}"
 cd "$stage_dir"
 "$TP_RN_NODE" node_modules/expo/bin/cli export:embed --platform ios --dev false \
   --entry-file index.js --bundle-output ios/TripPainting/main.jsbundle --assets-dest "$stage_dir/bundle-assets"
-xcodebuild -workspace ios/TripPainting.xcworkspace -scheme TripPainting -configuration Debug \
+xcodebuild -workspace ios/TripPainting.xcworkspace -scheme "$scheme" -configuration Debug \
   -sdk "$sdk" -destination "$destination" -jobs 4 \
   -derivedDataPath "$stage_dir/DerivedData" -clonedSourcePackagesDirPath "$stage_dir/SourcePackages" \
   -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates \
-  "${signing[@]}" build
+  "${signing[@]}" "$action"
