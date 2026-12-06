@@ -54,6 +54,18 @@ APPLE_TEAM_ID="$QA_TEAM" bash qa/map-transport/ios-rn/build-ios.sh iphoneos map-
 
 기기에서 실행할 때 앱 식별자는 `app.trippainting.rnmapdevicesettingsqa`입니다. `devicectl device process launch`의 `--environment-variables`에 `{"TP_SETTINGS_MODE":"embedded-online"}`을 넘겨 화면의 준비·다운로드를 검사합니다. 종료 후 `embedded-offline`으로 앱을 다시 열어 같은 팩이 표시되는지 확인합니다. 시험용 인증서는 빌드마다 만들며 유효 기간은 하루입니다. 원본 인증서 키와 시험 앱의 저장 기록은 로컬에만 둡니다.
 
+준비 직후 `capture-settings-device.py prepare`로 저장 상태를 읽습니다. 같은 앱 프로세스에서 다운로드를 마치면 `download`에 앞 단계 JSON을 `--baseline`으로 넘깁니다. `embedded-offline`으로 다시 연 뒤 같은 방식으로 `offline`에 다운로드 JSON을 넘기면 같은 팩, 타일, 장부와 서버 기록을 대조합니다. 매 단계에 실제 iPhone의 `--device`, 앱 프로세스 `--pid`, 새 결과 파일 경로가 필요합니다. 지도 화면에 타일이 보이는지는 기기에서 함께 확인합니다.
+
+### 오프라인에서 방문과 사진 함께 확인하기
+
+앱 내부 서버를 담은 시뮬레이터 빌드에 `--embedded --offline-visit`을 지정합니다. 지도 저장 뒤 서버 없이 다시 열고, 속초시의 합성 위치와 시간을 재생해 5분에 방문 하나가 생기는지 확인합니다. 전용 시뮬레이터에 사진 한 장을 넣고 iOS 사진 선택 화면에서 첨부합니다. 다시 열었을 때 같은 지도 팩, 방문, 사진 파일과 대기 중인 백업 기록을 대조합니다. 실제 GPS 수집과 비행기 모드는 기기에서 별도로 검증합니다.
+
+```sh
+python3 -B qa/map-transport/ios-rn/run-settings-simulator.py \
+  qa/map-transport/ios-rn/.build/map-settings-embedded Sokcho-si \
+  docs/test-results/map-settings-offline-visit --embedded --offline-visit
+```
+
 ## iPhone 실기기에서 확인
 
 같은 소스를 개발용으로 서명합니다. 기존 여행색칠과 다른 앱 식별자를 씁니다. 시험 앱을 연결한 iPhone에 설치한 뒤, Mac과 iPhone을 같은 네트워크에 연결하고 iPhone의 잠금을 해제합니다.

@@ -12,6 +12,7 @@ export default function SettingsTrial() {
       <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
         <BackgroundMapStatus />
         <Button secondary title="저장 지도 시험 표시" onPress={() => router.push('/map')} />
+        <Button secondary title="오프라인 방문 시험" onPress={() => router.push('/visit')} />
       </ScrollView>
     </SafeAreaView>
   );

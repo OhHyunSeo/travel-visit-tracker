@@ -1,0 +1,101 @@
+import React, { useEffect, useState } from 'react';
+import { useRouter } from 'expo-router';
+import { Image, Text } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { randomUUID } from 'expo-crypto';
+import { findRegion } from '../product-source/data/regions';
+import { advanceDwell } from '../product-source/domain/dwell';
+import { boundaryDistance } from '../product-source/domain/geometry';
+import { attachPhoto, resolvePhotoUri } from '../product-source/services/photos.native';
+import { getRepository } from '../product-source/storage/database';
+import { Button } from '../product-source/ui/Button';
+
+const regionId = 'gb:91817680B43621567480447';
+
+async function replayVisit(repository) {
+  const startedAt = Date.now() - 360_000;
+  const inside = [128.5918, 38.2045];
+  const outside = [130, 38];
+  if (findRegion(...inside)?.id !== regionId || findRegion(...outside)) {
+    throw new Error('시험 좌표와 경계가 일치하지 않습니다.');
+  }
+  await repository.setRecording(true);
+  try {
+    async function sample([longitude, latitude], timestamp) {
+      const region = findRegion(longitude, latitude);
+      const observation = {
+        longitude, latitude, accuracy: 5, timestamp,
+        regionId: region?.id ?? null,
+        boundaryDistanceM: region ? boundaryDistance([longitude, latitude], region.feature.geometry) : Infinity,
+      };
+      await repository.processObservation(
+        previous => advanceDwell(previous, observation, timestamp, randomUUID),
+        randomUUID, { timestamp, accuracy: observation.accuracy, receivedAt: timestamp },
+      );
+    }
+
+    await sample(outside, startedAt - 60_000);
+    for (let index = 0; index < 5; index += 1) await sample(inside, startedAt + index * 60_000);
+    if ((await repository.snapshot(false)).visits.length !== 0) {
+      throw new Error('5분을 채우기 전에 방문이 저장됐습니다.');
+    }
+    const confirmedAt = startedAt + 300_000;
+    await sample(inside, confirmedAt);
+    await sample(inside, confirmedAt);
+    const { visits } = await repository.snapshot(false);
+    if (visits.length !== 1 || visits[0].regionId !== regionId || visits[0].confirmedAt !== confirmedAt) {
+      throw new Error('시험 방문이 기준과 일치하지 않습니다.');
+    }
+  } finally {
+    await repository.setRecording(false);
+  }
+}
+
+export default function OfflineVisitTrial() {
+  const router = useRouter();
+  const [snapshot, setSnapshot] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getRepository().then(repository => repository.snapshot(false)).then(
+      next => { if (active) setSnapshot(next); },
+      problem => { if (active) setError(problem.message); },
+    );
+    return () => { active = false; };
+  }, []);
+
+  async function perform(action) {
+    setBusy(true);
+    setError('');
+    try {
+      const repository = await getRepository();
+      await action(repository);
+      setSnapshot(await repository.snapshot(false));
+    } catch (problem) {
+      setError(problem.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const visit = snapshot?.visits[0];
+  const photo = snapshot?.photos.find(entry => entry.visitId === visit?.id);
+  return (
+    <SafeAreaView style={{ flex: 1, padding: 16, gap: 12 }}>
+      <Text>오프라인 방문 기록</Text>
+      {error ? <Text testID="offline-visit-error">{error}</Text> : null}
+      {snapshot && !visit && <Button title="합성 위치로 방문 기록" disabled={busy}
+        onPress={() => void perform(replayVisit)} />}
+      {visit && <Text>시험 방문 한 건 저장됨</Text>}
+      {visit && !photo && <Button title="시험 사진 첨부" disabled={busy}
+        onPress={() => void perform(() => attachPhoto(visit.id))} />}
+      {photo && <Image source={{ uri: resolvePhotoUri(photo.uri) }} style={{ width: 96, height: 96 }}
+        onLoad={() => setLoaded(true)} />}
+      {loaded && <Text>저장된 시험 사진 표시됨</Text>}
+      <Button secondary title="지도 설정으로 돌아가기" disabled={busy} onPress={() => router.back()} />
+    </SafeAreaView>
+  );
+}

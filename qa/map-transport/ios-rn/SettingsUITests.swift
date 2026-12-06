@@ -48,9 +48,28 @@ final class SettingsUITests: XCTestCase {
     app.terminate()
   }
 
+  func testRecord() throws {
+    let app = try launchTrial()
+    tap("오프라인 방문 시험", in: app)
+    tap("합성 위치로 방문 기록", in: app)
+    XCTAssertTrue(app.staticTexts["시험 방문 한 건 저장됨"].waitForExistence(timeout: 15))
+    tap("시험 사진 첨부", in: app)
+    let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+    XCTAssertTrue(photo.waitForExistence(timeout: 15), "The isolated photo picker did not show the synthetic photo")
+    photo.tap()
+    XCTAssertTrue(app.staticTexts["저장된 시험 사진 표시됨"].waitForExistence(timeout: 15))
+    app.terminate()
+  }
+
   func testOffline() throws {
     let app = try launchTrial()
     XCTAssertTrue(app.staticTexts["배경 지도 저장이 완료됐습니다."].waitForExistence(timeout: 15))
+    if ProcessInfo.processInfo.environment["TP_SETTINGS_OFFLINE_VISIT"] == "1" {
+      tap("오프라인 방문 시험", in: app)
+      XCTAssertTrue(app.staticTexts["시험 방문 한 건 저장됨"].waitForExistence(timeout: 15))
+      XCTAssertTrue(app.staticTexts["저장된 시험 사진 표시됨"].waitForExistence(timeout: 15))
+      tap("지도 설정으로 돌아가기", in: app)
+    }
     tap("저장 지도 시험 표시", in: app)
     XCTAssertTrue(app.staticTexts["저장 지도 렌더 완료"].waitForExistence(timeout: 25))
     let screenshot = XCTAttachment(screenshot: app.screenshot())

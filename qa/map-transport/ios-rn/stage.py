@@ -94,7 +94,8 @@ def stage(name, sdk, settings_catalog=None, embedded=False):
     deps = json.loads((PRODUCT / 'package.json').read_text())['dependencies']
     modules = ['expo', 'expo-constants', 'expo-sqlite', 'react', 'react-native', '@maplibre/maplibre-react-native']
     if settings_catalog:
-        modules += ['expo-crypto', 'expo-linking', 'expo-router', 'react-native-safe-area-context', 'react-native-screens']
+        modules += ['expo-crypto', 'expo-file-system', 'expo-image-picker', 'expo-linking', 'expo-router',
+                    'react-native-safe-area-context', 'react-native-screens']
     (target / 'package.json').write_text(json.dumps({'name': 'trip-painting-rn-map-qa', 'version': '0.1.0',
         'private': True, 'main': 'index.js', 'dependencies': {key: deps[key] for key in modules}}))
     if settings_catalog:

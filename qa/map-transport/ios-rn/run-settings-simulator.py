@@ -3,13 +3,12 @@
 import argparse
 import base64
 from collections import Counter
-from contextlib import closing
+from hashlib import sha256
 import json
 from pathlib import Path
 import plistlib
 import socket
 import socketserver
-import sqlite3
 import ssl
 import subprocess
 import tempfile
@@ -17,6 +16,7 @@ import threading
 import uuid
 from PIL import Image
 from settings_fixture import HOST, make_certificate, pack_resources, require
+from settings_storage import inspect_map, sqlite_rows, unique_file
 
 
 HERE = Path(__file__).resolve().parent
@@ -108,34 +108,36 @@ def configured_run(source, variables):
     return path
 
 
-def unique_file(container, name):
-    paths = list(container.rglob(name))
-    require(len(paths) == 1 and paths[0].resolve().is_relative_to(container), f'wrong {name} location')
-    return paths[0]
-
-
-def sqlite_rows(database, query):
-    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
-        require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)], f'invalid {database.name}')
-        return db.execute(query).fetchall()
-
-
-def inspect(container):
-    launched = json.loads((container / 'Documents/settings-launch.json').read_bytes())
-    app = unique_file(container, 'trip-painting-background-maps-v1.db')
-    sdk = container / 'Library/Application Support' / BUNDLE / '.mapbox/cache.db'
-    require(sdk.is_file() and sdk.resolve().is_relative_to(container), 'missing isolated SDK database')
-    [(metadata, pack_id, style)] = sqlite_rows(app, 'SELECT metadata,pack_id,style_json FROM background_map_operation')
-    budget = list((container / 'Documents/fixture-ledgers').glob('*/request-budget-v1.sqlite'))
-    require(all(item.resolve().is_relative_to(container) for item in budget), 'budget escaped the isolated app')
-    return {
-        'pid': launched['pid'], 'packId': pack_id, 'operationId': json.loads(metadata)['operationId'],
-        'plan': json.loads(json.loads(metadata)['plan']), 'style': style,
-        'regions': sqlite_rows(sdk, 'SELECT id FROM regions'),
-        'tiles': sqlite_rows(sdk, 'SELECT region_id,tile_id FROM region_tiles ORDER BY region_id,tile_id'),
-        'resources': sqlite_rows(sdk, 'SELECT region_id,resource_id FROM region_resources ORDER BY region_id,resource_id'),
-        'budget': [sqlite_rows(path, 'SELECT tile_attempts,reserved_bytes FROM request_budget') for path in budget],
-    }
+def inspect_visit(container, region_id):
+    database = unique_file(container, 'trip-painting-v1.db')
+    visits = sqlite_rows(database, 'SELECT id,owner_id,region_id,source,started_at,confirmed_at,deleted_at FROM visits')
+    photos = sqlite_rows(database, 'SELECT id,owner_id,visit_id,uri FROM photos')
+    outbox = sqlite_rows(database, 'SELECT id,owner_id,entity_type,entity_id,operation,attempts FROM outbox ORDER BY entity_type')
+    require(len(visits) == len(photos) == 1 and not sqlite_rows(database, 'PRAGMA foreign_key_check'),
+            'unexpected visit, photo or foreign key state')
+    [(visit, owner, region, source, started, confirmed, deleted)] = visits
+    [(photo, photo_owner, parent, uri)] = photos
+    require((owner, region, source, confirmed - started, deleted) == ('guest', region_id, 'gps', 300_000, None)
+            and (photo_owner, parent) == (owner, visit), 'the saved photo or visit is linked to the wrong record')
+    require([entry[1:] for entry in outbox] == [
+        (owner, 'photo', photo, 'upsert', 0), (owner, 'visit', visit, 'upsert', 0)],
+        'the two local backup entries did not stay queued')
+    relative = Path(uri)
+    require(relative.parts in [('visit-photos', f'{photo}.{extension}') for extension in ('png', 'jpg', 'jpeg')]
+            and str(uuid.UUID(photo)) == photo.lower(), 'unexpected photo URI')
+    root = container / 'Documents' / 'visit-photos'
+    file = container / 'Documents' / relative
+    require(file.is_file() and file.resolve() == file and root.resolve().is_relative_to(container),
+            'the attached file is outside the isolated app')
+    content = file.read_bytes()
+    require(0 < len(content) < 64 * 1024, 'unexpected synthetic photo size')
+    with Image.open(file) as picture:
+        require(picture.size == (32, 24), 'wrong synthetic photo dimensions')
+        color = picture.convert('RGB').getpixel((16, 12))
+        require(all(abs(actual - expected) <= 4 for actual, expected in zip(color, (24, 188, 91))),
+                'the attachment is not the selected synthetic photo')
+    return {'visits': visits, 'photos': photos, 'outbox': outbox, 'photoBytes': len(content),
+            'photoSHA256': sha256(content).hexdigest()}
 
 
 def visible_map(attachments):
@@ -154,7 +156,7 @@ def visible_map(attachments):
     return pixels
 
 
-def verify_tests(test_run, output, device, resources, region, fixture=None):
+def verify_tests(test_run, output, device, resources, region, fixture=None, offline_visit=False):
     mac_environment = ({
         'TP_SETTINGS_PORT': str(fixture.server_address[1]),
         'TP_SETTINGS_CERT': base64.b64encode((fixture.keys / 'fixture.der').read_bytes()).decode('ascii'),
@@ -165,8 +167,10 @@ def verify_tests(test_run, output, device, resources, region, fixture=None):
     stopped = False
     try:
         def phase(name):
-            variables = mac_environment or {'TP_SETTINGS_MODE': 'embedded-offline' if name == 'offline' else 'embedded-online'}
-            configured = configured_run(test_run, {**variables, 'TP_SETTINGS_REGION': region})
+            online = name in ('prepare', 'download')
+            variables = mac_environment or {'TP_SETTINGS_MODE': 'embedded-online' if online else 'embedded-offline'}
+            configured = configured_run(test_run, {**variables, 'TP_SETTINGS_REGION': region,
+                                                   'TP_SETTINGS_OFFLINE_VISIT': '1' if offline_visit else '0'})
             proof = output / f'{name}.xcresult'
             try:
                 with (output / f'{name}.log').open('w') as log:
@@ -187,14 +191,17 @@ def verify_tests(test_run, output, device, resources, region, fixture=None):
             container = Path(run('xcrun', 'simctl', 'get_app_container', device, BUNDLE, 'data')).resolve()
             device_root = Path.home() / 'Library/Developer/CoreSimulator/Devices' / device
             require(container.is_relative_to(device_root.resolve()), 'app data is outside the owned simulator')
-            data = inspect(container)
+            data = inspect_map(container, BUNDLE)
             write_json(output / f'{name}-storage.json', data)
+            if offline_visit and not online:
+                data['visitEvidence'] = inspect_visit(container, data['plan']['regionId'])
+                write_json(output / f'{name}-visit.json', data['visitEvidence'])
             if fixture:
                 return data, fixture.snapshot(), fixture.server_address[1]
 
             documents = container / 'Documents'
             launch = json.loads((documents / 'settings-launch.json').read_bytes())
-            require(launch['mode'] == variables['TP_SETTINGS_MODE'] and launch['listening'] is (name != 'offline'),
+            require(launch['mode'] == variables['TP_SETTINGS_MODE'] and launch['listening'] is online,
                     'the embedded listener did not match the test phase')
             wire = json.loads((documents / 'settings-loopback-traffic.json').read_bytes())
             return data, {'requests': wire['requests'], 'errors': wire['rejections']}, int((documents / 'settings-loopback-port.txt').read_text())
@@ -220,18 +227,31 @@ def verify_tests(test_run, output, device, resources, region, fixture=None):
         except ConnectionRefusedError:
             pass
 
+        baseline_pid = downloaded.pop('pid')
+        if offline_visit:
+            recorded, record_wire, record_port = phase('record')
+            visit_evidence = recorded.pop('visitEvidence')
+            record_pid = recorded.pop('pid')
+            require(record_pid != baseline_pid and recorded == downloaded and record_wire == wire and record_port == port,
+                    'saving the visit or photo changed the map pack or started map traffic')
+
         reopened, offline_wire, reopened_port = phase('offline')
-        require(downloaded.pop('pid') != reopened.pop('pid') and downloaded == reopened and
-                offline_wire == wire and reopened_port == port,
-                'storage changed after offline relaunch')
+        if offline_visit:
+            require(reopened['pid'] != record_pid and reopened.pop('visitEvidence') == visit_evidence,
+                    'the visit, queued entries or attached photo changed after restart')
+        require(reopened.pop('pid') != baseline_pid and downloaded == reopened and offline_wire == wire and
+                reopened_port == port, 'storage changed after offline relaunch')
         run('xcrun', 'xcresulttool', 'export', 'attachments', '--path', str(output / 'offline.xcresult'),
             '--output-path', str(output / 'offline-attachments'))
         colored = visible_map(output / 'offline-attachments')
-        write_json(output / 'summary.json', {'passed': True, 'regionId': reopened['plan']['regionId'],
+        result = {'passed': True, 'regionId': reopened['plan']['regionId'],
                  'zoomRange': [reopened['plan']['minZoom'], reopened['plan']['maxZoom']],
                  'fixtureLocation': 'mac' if fixture else 'embedded',
                  'prepareRequests': 0, 'downloadRequests': len(wire['requests']), 'offlineRender': True,
-                 'offlineTileColorPixels': colored, 'tiles': len(reopened['tiles']), 'budget': reopened['budget']})
+                 'offlineTileColorPixels': colored, 'tiles': len(reopened['tiles']), 'budget': reopened['budget']}
+        if offline_visit:
+            result.update(offlineVisits=1, offlinePhotos=1, matchingPhotoAfterRestart=True, offlineNewMapRequests=0)
+        write_json(output / 'summary.json', result)
     finally:
         if fixture and not stopped:
             fixture.shutdown()
@@ -245,7 +265,10 @@ def main():
     parser.add_argument('region_name')
     parser.add_argument('results', type=Path)
     parser.add_argument('--embedded', action='store_true', help='use the bundled server instead of opening a Mac server')
+    parser.add_argument('--offline-visit', action='store_true', help='also save a synthetic visit and photo after the fixture stops')
     args = parser.parse_args()
+    if args.offline_visit and not args.embedded:
+        parser.error('the offline visit trial requires the bundled fixture')
     stage = args.stage.resolve()
     require(stage.parent == (HERE / '.build').resolve(), 'expected an isolated settings build')
     product = stage / 'DerivedData/Build/Products'
@@ -265,7 +288,11 @@ def main():
             run('xcrun', 'simctl', 'boot', device, timeout=60)
             run('xcrun', 'simctl', 'bootstatus', device, '-b', timeout=165)
             if args.embedded:
-                verify_tests(test_run, output, device, resources, args.region_name)
+                if args.offline_visit:
+                    photo = keys / 'SyntheticTripPhoto.png'
+                    Image.new('RGB', (32, 24), (24, 188, 91)).save(photo)
+                    run('xcrun', 'simctl', 'addmedia', device, str(photo), timeout=60)
+                verify_tests(test_run, output, device, resources, args.region_name, offline_visit=args.offline_visit)
             else:
                 make_certificate(keys, 'fixture', 'DNS:' + HOST)
                 with Fixture(keys, resources) as fixture:

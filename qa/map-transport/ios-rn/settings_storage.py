@@ -1,0 +1,38 @@
+"""Read the app and SDK SQLite snapshots from an isolated settings trial."""
+
+from contextlib import closing
+import json
+import sqlite3
+
+from settings_fixture import require
+
+
+def unique_file(container, name):
+    paths = list(container.rglob(name))
+    require(len(paths) == 1 and paths[0].resolve().is_relative_to(container), f'wrong {name} location')
+    return paths[0]
+
+
+def sqlite_rows(database, query):
+    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+        require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)], f'invalid {database.name}')
+        return db.execute(query).fetchall()
+
+
+def inspect_map(container, bundle):
+    launched = json.loads((container / 'Documents/settings-launch.json').read_bytes())
+    app = unique_file(container, 'trip-painting-background-maps-v1.db')
+    sdk = container / 'Library/Application Support' / bundle / '.mapbox/cache.db'
+    require(sdk.is_file() and sdk.resolve().is_relative_to(container), 'missing isolated SDK database')
+    [(metadata, pack_id, style)] = sqlite_rows(app, 'SELECT metadata,pack_id,style_json FROM background_map_operation')
+    operation = json.loads(metadata)
+    budget = list((container / 'Documents/fixture-ledgers').glob('*/request-budget-v1.sqlite'))
+    require(all(item.resolve().is_relative_to(container) for item in budget), 'budget escaped the isolated app')
+    return {
+        'pid': launched['pid'], 'packId': pack_id, 'operationId': operation['operationId'],
+        'plan': json.loads(operation['plan']), 'style': style,
+        'regions': sqlite_rows(sdk, 'SELECT id FROM regions'),
+        'tiles': sqlite_rows(sdk, 'SELECT region_id,tile_id FROM region_tiles ORDER BY region_id,tile_id'),
+        'resources': sqlite_rows(sdk, 'SELECT region_id,resource_id FROM region_resources ORDER BY region_id,resource_id'),
+        'budget': [sqlite_rows(path, 'SELECT tile_attempts,reserved_bytes FROM request_budget') for path in budget],
+    }
