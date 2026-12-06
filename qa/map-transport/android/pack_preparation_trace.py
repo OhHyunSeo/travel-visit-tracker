@@ -36,13 +36,17 @@ def first_relay_read_end(events):
     return list(first.values())
 
 
-def timeline(directory):
+def trace_clock(directory):
     clock = json.loads(read_bounded(directory / 'trace-clock.json', 4096))
     guest = Decimal(clock['guestUnixSeconds'])
     before, after = clock['hostBeforeUnixNs'], clock['hostAfterUnixNs']
     if not guest.is_finite() or guest <= 0 or before <= 0 or after < before:
         raise ValueError('Invalid guest clock sample')
-    offset = (before + after) // 2 - int(guest * 1_000_000_000)
+    return (before + after) // 2 - int(guest * 1_000_000_000), (after - before) / 2_000_000
+
+
+def timeline(directory):
+    offset, half_window_ms = trace_clock(directory)
     events = []
     for line in lines(directory, 'app-transport-trace.log', LOG_LIMIT * 4):
         match = APP_LINE.fullmatch(line)
@@ -77,7 +81,7 @@ def timeline(directory):
             if path == 'unknown' or PATH.fullmatch(path):
                 events.append({'source':'server', 'event':kind, 'path':path, 'hostEpochMs':int(epoch)})
     events.sort(key=lambda event: event['hostEpochMs'])
-    report = {'guestToHostOffsetMs':offset / 1_000_000, 'clockSampleHalfWindowMs':(after - before) / 2_000_000,
+    report = {'guestToHostOffsetMs':offset / 1_000_000, 'clockSampleHalfWindowMs':half_window_ms,
               'events':events}
     if any('relaySequence' in event for event in events):
         report['firstRelayReadEnd'] = first_relay_read_end(events)

@@ -426,3 +426,13 @@ stop-button layout from the same APK and emulator dimensions. It removes the
 accessibility dump from the five-second interval. The repeat run retains the
 layout used for targeting and captures its own before-and-after screens. The
 SDK trial without `--settings` keeps its control files and acceptance checks.
+
+
+The settings run saves `settings-pause-timeline.json` with the readiness and
+inactive app reports, the guest timestamps bracketing `input tap`, and the
+relay's read and close events. The command interval bounds its execution and
+does not indicate exactly when the app received the press. The HTTPS tile
+timestamps use the initial host-to-guest clock sample with its half-window
+reported separately. Without a clock sample, HTTPS events retain their host
+timestamps without entering the guest timeline. The acceptance check still
+measures inactivity and connection closure from the earlier tile call.

@@ -13,7 +13,9 @@ from xml.etree import ElementTree
 from avd_boot_component import BOOT_VOLUME, boot, with_volume
 from avd_guest_component import FIXTURE_RELAY_PATH, RN_FIXTURE_PACKAGE, guest_command, pack_server, stage_relay
 from candidate_removal_trial import capture_ui, contains, tap
-from rn_recovery import ACTIVITY, DATABASE, OPERATION_DB, ROW_TILES, require_server_closed, saved_pack, sqlite_rows
+from pack_preparation_trace import SERVER_LINE, lines, trace_clock
+from rn_recovery import (ACTIVITY, DATABASE, OPERATION_DB, ROW_TILES, capture_trace_clock,
+                         require_server_closed, saved_pack, sqlite_rows)
 from capture_device import JOURNAL, require_foreground, running_pid, write_capture
 from verify_device_capture import JOURNAL_HEADER, JOURNAL_RECORD, LOG_LIMIT, PNG_LIMIT, check_journal, read_apk
 from verify_pack_reopen import pack_database
@@ -48,7 +50,7 @@ def logcat(command, pid):
                    'TripMapRnFixture:I', 'TripProductMapQa:I', 'ReactNativeJS:E', 'AndroidRuntime:E', '*:S')
 
 
-def app_events(data):
+def app_events(data, *, preserve_error=False):
     calls, reports = [], {}
     for line in data.decode().splitlines():
         entry = LOG_LINE.fullmatch(line)
@@ -61,7 +63,7 @@ def app_events(data):
             count, payload = message.removeprefix('RECOVERY_REPORT calls=').split(' json=', 1)
             report = json.loads(payload)
             phase = report['phase']
-            if phase == 'error':
+            if phase == 'error' and not preserve_error:
                 raise ValueError(report['error'])
             if phase in reports:
                 raise ValueError(f'Duplicate app report for {phase}')
@@ -109,6 +111,68 @@ def held_connection(data):
     endings = [(epoch, event) for epoch, number, event in events if pending == number and
                (event.endswith('-read-eof') or event.endswith('-read-failed') or event.startswith('relay-close'))]
     return (pending, endings[0][0]) if endings and endings[0][1] in ('client-read-eof', 'client-read-failed') else None
+
+
+def stop_command_interval(raw):
+    match = re.fullmatch(r'(\d+\.\d{1,9})\n(\d+\.\d{1,9})\nexit=(\d+)\n?', raw)
+    if match is None:
+        return None
+    start, finish, code = match.groups()
+    start_ns, finish_ns = (int(Decimal(value) * 1_000_000_000) for value in (start, finish))
+    if not 0 < start_ns <= finish_ns:
+        return None
+    return {'startGuestEpochNs': start_ns, 'finishGuestEpochNs': finish_ns, 'exitCode': int(code)}
+
+
+def timed_settings_stop(command, layout, destination):
+    def measure_input(limit, mode, _program, _subcommand, x, y):
+        script = 'date +%s.%N; input tap "$1" "$2"; result=$?; date +%s.%N; printf "exit=%s\\n" "$result"'
+        raw = command(limit, mode, 'sh', '-c', script, 'sh', x, y)
+        write_capture(destination / 'settings-stop-command.log', raw)
+        interval = stop_command_interval(raw.decode('ascii', errors='replace'))
+        if interval is None or interval['exitCode'] != 0:
+            raise ValueError('The settings stop command did not report a timed successful dispatch')
+
+    tap(measure_input, layout, STOP_TITLE)
+
+
+def settings_pause_timeline(directory):
+    app_log = '\n'.join(lines(directory, 'before-resume-app.log')).encode()
+    calls, reports = app_events(app_log, preserve_error=True)
+    events = [{'source': 'app', 'event': 'transport-call', 'guestEpochNs': int(epoch * 1_000_000_000)}
+              for epoch in calls]
+    for phase in ('before-pause', 'paused', 'error'):
+        if phase in reports:
+            epoch, _, report = reports[phase]
+            events.append({'source': 'app', 'event': phase, 'guestEpochNs': int(epoch * 1_000_000_000),
+                           **{key: report[key] for key in ('packId', 'state', 'tiles', 'error') if key in report}})
+    stop = stop_command_interval('\n'.join(lines(directory, 'settings-stop-command.log', 512)))
+    if stop is not None:
+        for edge in ('start', 'finish'):
+            events.append({'source': 'guest-input', 'event': f'stop-{edge}', 'guestEpochNs': stop[f'{edge}GuestEpochNs']})
+
+    relay_log = '\n'.join(lines(directory, 'before-resume-relay-trace.log'))
+    for epoch_ms, connection, kind in RELAY_LINE.findall(relay_log):
+        if kind in ('completed', 'failed') or '-read-' in kind or kind.startswith('relay-close-'):
+            events.append({'source': 'relay', 'event': kind, 'connection': int(connection),
+                           'guestEpochNs': int(epoch_ms) * 1_000_000})
+    try:
+        offset, half_window_ms = trace_clock(directory)
+    except (OSError, ValueError, ArithmeticError, KeyError, TypeError):
+        offset, half_window_ms = None, None
+    https = []
+    for line in lines(directory, 'before-resume-server-trace.log'):
+        match = SERVER_LINE.fullmatch(line)
+        if match is None:
+            continue
+        epoch_ms, kind, path = match.groups()
+        if kind in ('request', 'response') and path in (NORTH, SOUTH):
+            event = {'source': 'https', 'event': kind, 'path': path, 'hostEpochMs': int(epoch_ms)}
+            if offset is not None:
+                events.append({**event, 'guestEpochNs': int(epoch_ms) * 1_000_000 - offset})
+            https.append(event)
+    return {'events': sorted(events, key=lambda event: event['guestEpochNs']),
+            'stopCommand': stop, 'httpsTileEvents': https, 'httpsClockSampleHalfWindowMs': half_window_ms}
 
 
 def guest_journal(command, tile_attempts):
@@ -170,12 +234,15 @@ def capture_pause_resume(key, apk, relay, java, identity, destination, settings=
             # Full UIAutomator dumps may wait for idle. Keep that wait outside the held response.
             require_foreground(command, ACTIVITY)
             screen = command(PNG_LIMIT, 'exec-out', 'screencap', '-p')
-            tap(command, stop_target, title)
+            timed_settings_stop(command, stop_target, destination)
             write_capture(destination / 'settings-stop-target.xml', prechecked_stop)
             write_capture(destination / f'{phase}.png', screen)
             return
         layout = capture_ui(command, destination, phase, lambda tree: contains(tree, title))
-        tap(command, layout, title)
+        if title == STOP_TITLE:
+            timed_settings_stop(command, layout, destination)
+        else:
+            tap(command, layout, title)
 
     def stop():
         command(512, 'shell', 'am', 'force-stop', RN_FIXTURE_PACKAGE)
@@ -211,6 +278,8 @@ def capture_pause_resume(key, apk, relay, java, identity, destination, settings=
     def start_download():
         if not ready_without_download(logcat(command, pid)) or server_paths(first_requests):
             raise ValueError('The app or HTTPS server was active before the start command')
+        if settings:
+            capture_trace_clock(command, destination)
         flag(START_FLAG)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -259,6 +328,9 @@ def capture_pause_resume(key, apk, relay, java, identity, destination, settings=
                     write_capture(destination / 'before-resume-app.log', logcat(command, pid))
                 finally:
                     write_capture(destination / 'before-resume-relay-trace.log', trace())
+                    if settings:
+                        timeline = settings_pause_timeline(destination)
+                        write_capture(destination / 'settings-pause-timeline.json', json.dumps(timeline, indent=2).encode())
         write_capture(destination / 'before-resume-relay.log', first_relay.result(timeout=30))
 
     require_server_closed(port)

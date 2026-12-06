@@ -1,8 +1,11 @@
 from contextlib import contextmanager
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from pause_resume_trial import arm_download, held_connection, ready_without_download
+from pause_resume_trial import (arm_download, held_connection, ready_without_download, settings_pause_timeline,
+                                stop_command_interval)
 
 
 def trace(*events):
@@ -77,3 +80,39 @@ class DownloadReadinessTest(unittest.TestCase):
         self.assertTrue(ready_without_download(ready))
         with self.assertRaisesRegex(ValueError, 'before the host command'):
             ready_without_download(ready + transport)
+
+
+class SettingsTimelineTest(unittest.TestCase):
+    def test_brackets_input_and_aligns_https_with_guest_events(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            logs = {
+                'before-resume-app.log':
+                    '100.001 2 3 I TripMapRnFixture: RECOVERY_REPORT calls=3 json={"phase":"before-pause","tiles":1}\n'
+                    '100.004 2 3 I TripMapRnFixture: RECOVERY_REPORT calls=3 json={"phase":"paused","state":"inactive"}\n',
+                'settings-stop-command.log': '100.002\n100.005\nexit=0\n',
+                'before-resume-relay-trace.log': 'RELAY_TRACE epochMs=100003 connection=3 event=client-read-eof\n',
+                'before-resume-server-trace.log': 'SERVER_TRACE epochMs=102000 event=request path=/resource/tile/9_438_197\n',
+                'trace-clock.json': '{"guestUnixSeconds":"100","hostBeforeUnixNs":101998000000,"hostAfterUnixNs":102002000000}',
+            }
+            for name, contents in logs.items():
+                (directory / name).write_text(contents)
+            report = settings_pause_timeline(directory)
+            self.assertEqual(report['httpsClockSampleHalfWindowMs'], 2)
+            self.assertEqual(report['stopCommand']['exitCode'], 0)
+            self.assertEqual([(event['event'], event['guestEpochNs']) for event in report['events']], [
+                ('request', 100000000000), ('before-pause', 100001000000), ('stop-start', 100002000000),
+                ('client-read-eof', 100003000000), ('paused', 100004000000), ('stop-finish', 100005000000),
+            ])
+
+    def test_partial_evidence_leaves_input_and_clock_unknown(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            (directory / 'before-resume-app.log').write_text(
+                '100.001 2 3 I TripMapRnFixture: RECOVERY_REPORT calls=3 json={"phase":"error","error":"timeout"}\n')
+            report = settings_pause_timeline(directory)
+            self.assertIsNone(report['stopCommand'])
+            self.assertIsNone(report['httpsClockSampleHalfWindowMs'])
+            self.assertEqual(report['events'][0]['error'], 'timeout')
+        self.assertIsNone(stop_command_interval('100.002\n100.001\nexit=0'))
+        self.assertEqual(stop_command_interval('100.001\n100.002\nexit=1')['exitCode'], 1)
