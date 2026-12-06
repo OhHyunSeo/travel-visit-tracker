@@ -56,7 +56,11 @@ final class SettingsUITests: XCTestCase {
     tap("시험 사진 첨부", in: app)
     let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
     XCTAssertTrue(photo.waitForExistence(timeout: 15), "The isolated photo picker did not show the synthetic photo")
-    photo.tap()
+    let box = photo.frame
+    let screen = app.frame
+    XCTAssertTrue(!box.isEmpty && screen.contains(box), "The photo tile is outside the picker screen")
+    let corner = app.coordinate(withNormalizedOffset: .zero)
+    corner.withOffset(CGVector(dx: box.midX - screen.minX, dy: box.midY - screen.minY)).tap()
     XCTAssertTrue(app.staticTexts["저장된 시험 사진 표시됨"].waitForExistence(timeout: 15))
     app.terminate()
   }
