@@ -8,12 +8,14 @@ import json
 from pathlib import Path
 import re
 import time
+from xml.etree import ElementTree
 
 from avd_boot_component import BOOT_VOLUME, boot, with_volume
 from avd_guest_component import FIXTURE_RELAY_PATH, RN_FIXTURE_PACKAGE, guest_command, pack_server, stage_relay
+from candidate_removal_trial import capture_ui, contains, tap
 from rn_recovery import ACTIVITY, DATABASE, OPERATION_DB, ROW_TILES, require_server_closed, saved_pack, sqlite_rows
-from capture_device import JOURNAL, running_pid, write_capture
-from verify_device_capture import JOURNAL_HEADER, JOURNAL_RECORD, LOG_LIMIT, check_journal, read_apk
+from capture_device import JOURNAL, require_foreground, running_pid, write_capture
+from verify_device_capture import JOURNAL_HEADER, JOURNAL_RECORD, LOG_LIMIT, PNG_LIMIT, check_journal, read_apk
 from verify_pack_reopen import pack_database
 
 
@@ -24,6 +26,9 @@ START_FLAG = 'qa-start-held-tile'
 PAUSE_FLAG = 'qa-pause-held-tile'
 RESUME_FLAG = 'qa-resume-held-tile'
 QUIET_SECONDS = 0.75
+STOP_TITLE = '배경 지도 다운로드 중지'
+RESUME_TITLE = '배경 지도 이어받기'
+COMPLETE_TITLE = '배경 지도 저장이 완료됐습니다.'
 LOG_LINE = re.compile(r'^\s*(\d+\.\d+)\s+\d+\s+\d+\s+I\s+([^:]+):\s+(.*)$')
 RELAY_LINE = re.compile(r'^RELAY_TRACE epochMs=(\d+) connection=(\d+) event=([\w-]+)', re.M)
 
@@ -137,7 +142,7 @@ def verify_partial(directory, port, pack_id):
     return region, description, partial
 
 
-def capture_pause_resume(key, apk, relay, java, identity, destination):
+def capture_pause_resume(key, apk, relay, java, identity, destination, settings=False, stop_layout=None):
     def command(limit, mode, *args, timeout=15):
         return guest_command(key, limit, mode, *args, timeout=timeout)
 
@@ -153,6 +158,24 @@ def capture_pause_resume(key, apk, relay, java, identity, destination):
         if b'Status: ok' not in raw:
             raise ValueError('The pause trial activity did not start')
         return running_pid(command, RN_FIXTURE_PACKAGE)
+
+    prechecked_stop = stop_layout.read_bytes() if stop_layout else None
+    stop_target = ElementTree.fromstring(prechecked_stop) if prechecked_stop is not None else None
+
+    def send_action(phase, title, marker):
+        if not settings:
+            flag(marker)
+            return
+        if title == STOP_TITLE and stop_target is not None:
+            # Full UIAutomator dumps may wait for idle. Keep that wait outside the held response.
+            require_foreground(command, ACTIVITY)
+            screen = command(PNG_LIMIT, 'exec-out', 'screencap', '-p')
+            tap(command, stop_target, title)
+            write_capture(destination / 'settings-stop-target.xml', prechecked_stop)
+            write_capture(destination / f'{phase}.png', screen)
+            return
+        layout = capture_ui(command, destination, phase, lambda tree: contains(tree, title))
+        tap(command, layout, title)
 
     def stop():
         command(512, 'shell', 'am', 'force-stop', RN_FIXTURE_PACKAGE)
@@ -198,8 +221,16 @@ def capture_pause_resume(key, apk, relay, java, identity, destination):
             try:
                 wait_until(lambda: f'HELD_SECOND_TILE path={SOUTH}' in first_log.read_text().splitlines(),
                            8, 'the withheld southern response')
-                flag(PAUSE_FLAG)
-                paused = wait_until(lambda: app_events(logcat(command, pid))[1].get('paused'), 4, 'SDK pause')
+                if settings:
+                    wait_until(lambda: app_events(logcat(command, pid))[1].get('before-pause'),
+                               1, 'one completed tile before tapping settings')
+                send_action('settings-before-pause', STOP_TITLE, PAUSE_FLAG)
+                try:
+                    paused = wait_until(lambda: app_events(logcat(command, pid))[1].get('paused'), 4, 'SDK pause')
+                finally:
+                    if settings:
+                        write_capture(destination / 'settings-after-pause.png',
+                                      command(PNG_LIMIT, 'exec-out', 'screencap', '-p'))
                 initial_data = logcat(command, pid)
                 calls, phases = app_events(initial_data)
                 pack = check_phase(paused, 'paused', 3, 'inactive', 1)
@@ -240,7 +271,7 @@ def capture_pause_resume(key, apk, relay, java, identity, destination):
             second_relay, _ = start_relay(executor, 'resumed', port)
             if running_pid(command, RN_FIXTURE_PACKAGE) != pid:
                 raise ValueError('The app process changed before explicit resume')
-            flag(RESUME_FLAG)
+            send_action('settings-before-resume', RESUME_TITLE, RESUME_FLAG)
             try:
                 resumed = wait_until(lambda: app_events(logcat(command, pid))[1].get('resumed'), 8, 'SDK resume')
                 check_phase(resumed, 'resumed', 4, 'complete', 2, pack)
@@ -267,6 +298,10 @@ def capture_pause_resume(key, apk, relay, java, identity, destination):
             raise ValueError('Restart did not create a new app process')
         reopened = wait_until(lambda: app_events(logcat(command, restored))[1].get('reopened'), 8, 'offline restart')
         check_phase(reopened, 'reopened', 0, 'complete', 2, pack)
+        if settings:
+            if any(phase[2].get('settings') is not True for phase in (paused, resumed, reopened)):
+                raise ValueError('The reports did not come from the settings trial')
+            capture_ui(command, destination, 'settings-reopened', lambda tree: contains(tree, COMPLETE_TITLE))
     finally:
         write_capture(destination / 'reopened-app.log', logcat(command, restored))
         stop()
@@ -276,7 +311,8 @@ def capture_pause_resume(key, apk, relay, java, identity, destination):
     return {'packId': pack, 'pids': [pid, restored], 'heldConnection': cancelled,
             'pauseSecondsAfterEarlierTileCall': float(paused[0] - min(calls[-2:])), 'quietSeconds': QUIET_SECONDS,
             'cancellationSecondsFromFirstTileCall': float(cancelled_epoch - min(calls[-2:])),
-            'tileCounts': [1, 2, 2], 'reservations': [3, 4, 4], 'resumedRequests': [SOUTH], 'reopenedCalls': 0}
+            'tileCounts': [1, 2, 2], 'reservations': [3, 4, 4], 'resumedRequests': [SOUTH], 'reopenedCalls': 0,
+            **({'settingsControls': True} if settings else {})}
 
 
 if __name__ == '__main__':
@@ -284,16 +320,20 @@ if __name__ == '__main__':
     parser.add_argument('sdk', type=Path)
     parser.add_argument('apk', type=Path)
     parser.add_argument('expected_hash')
+    parser.add_argument('--settings', action='store_true')
+    parser.add_argument('--stop-layout', type=Path, help='Saved stop-button layout from the same settings APK')
     for name in ('relay', 'java', 'identity', 'destination'):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
+    if args.stop_layout and (not args.settings or not args.stop_layout.is_file()):
+        parser.error('--stop-layout needs --settings and an existing layout file')
     _, digest = read_apk(args.apk, 128 * 1024**2)
     if digest != args.expected_hash:
         parser.error('The signed fixture APK did not match its pinned hash')
     args.destination.mkdir(mode=0o700)
     result = with_volume(size=BOOT_VOLUME, volume_check=lambda root: boot(
         root, args.sdk.resolve(strict=True), probe_adb=True, fixture_apk=args.apk.resolve(strict=True),
-        expected_hash=digest, rn_pause_resume=(args.relay, args.java, args.identity, args.destination),
+        expected_hash=digest, rn_pause_resume=(args.relay, args.java, args.identity, args.destination, args.settings, args.stop_layout),
     ))
     print(json.dumps(result, sort_keys=True))
     raise SystemExit(0 if 'rnPauseResume' in result['volumeCheck'] else 2)

@@ -378,8 +378,10 @@ python3 -B qa/map-transport/android/verify_second_tile_hold.py \
 ```
 
 For the device trial, stage the fixed product source and locked dependencies as
-above. Use `pause-resume-index.js` as `index.js`, and create `pause-seed.json`
-from the earlier row fixture's synthetic `metadata` and `styleJson`. The fixture
+above. Use `pause-resume-index.js` as `index.js`, copy
+`pause-resume-fixture.js` and `pause-resume-settings-guard.js` to the stage
+root, and create `pause-seed.json` from the earlier row fixture's synthetic
+`metadata` and `styleJson`. The fixture
 creates a fresh SDK region and saves its UUID. Export and sign the Hermes QA
 bundle with the existing native row APK and fixture certificate.
 
@@ -404,3 +406,23 @@ uses the same process, pack, port and certificate with a separate relay that
 accepts one connection. Only the southern tile may be requested. The runner
 checks the previous journal prefix and northern tile, adds exactly one
 reservation and reopens the completed pack with Android connectivity disabled.
+
+
+For the settings trial, follow the same APK procedure with the settings product
+commit. Stage `pause-resume-settings-index.js` as `index.js`,
+`pause-resume-settings-route.js` as `app/index.js`,
+`pause-resume-settings-metro.js` as `metro.config.js`, and
+`pause-resume-settings-context.js` in the stage root. Use the minimal fixture
+Expo config with the existing QA package. The settings Metro config supplies
+the fixture guard only to the product recovery service in this QA bundle. It
+allows resuming the exact synthetic pack through the APK's existing loopback
+TLS and request budget. The normal Android app has no such guard.
+
+Pass `--settings` to `pause_resume_trial.py` before the existing arguments.
+The trial records and taps the product settings controls. It keeps the five
+second pause limit, independently checks the same pack and journal, and checks
+the completed message in settings after an offline process restart. When reusing a Settings APK, `--stop-layout FILE` takes the captured active
+stop-button layout from the same APK and emulator dimensions. It removes the
+accessibility dump from the five-second interval. The repeat run retains the
+layout used for targeting and captures its own before-and-after screens. The
+SDK trial without `--settings` keeps its control files and acceptance checks.
