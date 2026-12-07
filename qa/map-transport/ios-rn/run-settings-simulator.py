@@ -286,6 +286,7 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
             finally:
                 run('xcrun', 'simctl', 'location', device, 'clear')
             location = observed.pop('locationEvidence')
+            write_json(output / 'foreground-location.json', location)
             require(location['regionId'] == observed['plan']['regionId'] and 0 <= location['accuracyM'] <= 50 and
                     location['started'] <= location['candidateAt'] <= location['sampleAt'] <= location['started'] + 20_000,
                     'the foreground collector did not save a fresh sample for the visited region')
@@ -294,7 +295,6 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
             observed_pid = observed.pop('pid')
             require(observed_pid not in phase_pids and observed == downloaded, 'map pack changed during location collection')
             phase_pids.add(observed_pid)
-            write_json(output / 'foreground-location.json', location)
 
         reopened, offline_wire, reopened_port = phase('offline')
         if offline_visit:
