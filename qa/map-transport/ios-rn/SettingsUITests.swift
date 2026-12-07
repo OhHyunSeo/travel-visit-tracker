@@ -38,17 +38,21 @@ final class SettingsUITests: XCTestCase {
     add(attachment)
   }
 
+  private func selectRegion(_ query: String, result: String, in app: XCUIApplication) {
+    tap("지역 찾기", in: app)
+    let search = app.textFields["지역 이름"]
+    XCTAssertTrue(search.waitForExistence(timeout: 10))
+    search.tap()
+    search.clearAndEnterText(query)
+    tap(result, in: app)
+  }
+
   private func verifyProductMap(in app: XCUIApplication) {
     tap("제품 지도 탭 열기", in: app)
     XCTAssertTrue(app.staticTexts["여행으로 채우는 지도"].waitForExistence(timeout: 15))
     let count = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "1 / ")).firstMatch
     XCTAssertTrue(count.waitForExistence(timeout: 10), "The product screen did not show one visited region")
-    tap("지역 찾기", in: app)
-    let search = app.textFields["지역 이름"]
-    XCTAssertTrue(search.waitForExistence(timeout: 10))
-    search.tap()
-    search.typeText("Sokcho-si")
-    tap("✓ Sokcho-si", in: app)
+    selectRegion("Sokcho-si", result: "✓ Sokcho-si", in: app)
     XCTAssertTrue(app.staticTexts["방문한 지역"].waitForExistence(timeout: 10))
     capture("Product Boundary Before Toggle", in: app)
 
@@ -64,6 +68,19 @@ final class SettingsUITests: XCTestCase {
     XCTAssertTrue(app.staticTexts["방문 내역 1건"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.images["이 지역의 추억 사진"].waitForExistence(timeout: 10))
     capture("Product Visit Photo", in: app)
+
+    tap("지도로 돌아가기", in: app)
+    tap("저장 지도 보기", in: app)
+    XCTAssertTrue(app.buttons["경계 지도만 보기"].waitForExistence(timeout: 10))
+    selectRegion("Jongno-gu", result: "종로구", in: app)
+    XCTAssertTrue(app.staticTexts["아직 색칠하지 않은 지역"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["저장 지도 보기"].waitForExistence(timeout: 10))
+    capture("Product Outside Saved Region", in: app)
+
+    tap("저장 지도 보기", in: app)
+    XCTAssertTrue(app.buttons["경계 지도만 보기"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.staticTexts["아직 색칠하지 않은 지역"].exists)
+    capture("Product Saved Map After Outside", in: app)
   }
 
   func testPrepare() throws {
@@ -121,5 +138,14 @@ final class SettingsUITests: XCTestCase {
     screenshot.name = "Saved Map After Offline Restart"
     screenshot.lifetime = .keepAlways
     add(screenshot)
+  }
+}
+
+private extension XCUIElement {
+  func clearAndEnterText(_ text: String) {
+    if let previous = value as? String, previous != placeholderValue, !previous.isEmpty {
+      typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
+    }
+    typeText(text)
   }
 }

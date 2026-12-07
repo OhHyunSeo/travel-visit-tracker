@@ -175,13 +175,21 @@ def visible_product_map(attachments, output):
     saved, area = screenshot_colors(attachments, 'Product Saved Map With Visit', colors)
     after, _ = screenshot_colors(attachments, 'Product Boundary After Toggle', colors)
     photo, _ = screenshot_colors(attachments, 'Product Visit Photo', {'photo': ((24, 188, 91), 4)})
-    pixels = {'boundaryBefore': before, 'saved': saved, 'boundaryAfter': after, 'photo': photo['photo']}
+    outside, _ = screenshot_colors(attachments, 'Product Outside Saved Region', {
+        'tile': colors['tile'], 'unvisited': ((48, 74, 74), 4),
+    })
+    returned, returned_area = screenshot_colors(attachments, 'Product Saved Map After Outside', {'tile': colors['tile']})
+    pixels = {'boundaryBefore': before, 'saved': saved, 'boundaryAfter': after, 'photo': photo['photo'],
+              'outside': outside, 'savedAfterOutside': returned['tile']}
     write_json(output / 'product-map-pixels.json', pixels)
     require(before['tile'] == after['tile'] == 0 and min(before['selected'], after['selected']) >= 1000,
             'the boundary-only map did not show the selected visited region both times')
     require(saved['tile'] >= area * 0.05 and saved['selectedOverTile'] >= 1000,
             'the product map did not show the saved tile and selected region together')
     require(photo['photo'] >= 1000, 'the product visit page did not show the selected synthetic photo')
+    require(outside['tile'] == 0 and outside['unvisited'] >= 1000,
+            'selecting outside the pack did not return to the unvisited boundary')
+    require(returned['tile'] >= returned_area * 0.05, 'the saved tile did not return after leaving the pack')
     return pixels
 
 
