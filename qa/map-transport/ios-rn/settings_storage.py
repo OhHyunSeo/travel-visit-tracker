@@ -20,6 +20,18 @@ def inspect_location_timing(location, region_id):
             'cachedCandidateAgeMs': max(0, started - first)}
 
 
+def inspect_native_dwell(observation, visit):
+    start, first_new, observed = (observation[key] for key in ('start', 'firstNewSampleAt', 'checkedAt'))
+    visit_id, _, _, _, entered, confirmed, _ = visit
+    require((observation['visitId'], observation['startedAt'], observation['confirmedAt']) ==
+            (visit_id, entered, confirmed), 'the location result does not match the saved visit')
+    require(start <= first_new < confirmed <= observed and 295_000 <= observed - start <= 345_000,
+            'the recorded visit did not follow a fresh sample and roughly five minutes of elapsed time')
+    require(300_000 <= confirmed - entered <= 330_000, 'the recorded visit did not reach the five-minute dwell threshold')
+    return {'sensorDwellMs': confirmed - entered, 'elapsedMs': observed - start,
+            'firstSampleAfterStartMs': first_new - start}
+
+
 def unique_file(container, name):
     paths = list(container.rglob(name))
     require(len(paths) == 1 and paths[0].resolve().is_relative_to(container), f'wrong {name} location')

@@ -105,8 +105,19 @@ final class SettingsUITests: XCTestCase {
   func testRecord() throws {
     let app = try launchTrial()
     tap("오프라인 방문 시험", in: app)
-    tap("합성 위치로 방문 기록", in: app)
-    XCTAssertTrue(app.staticTexts["시험 방문 한 건 저장됨"].waitForExistence(timeout: 15))
+    let visit = app.staticTexts["시험 방문 한 건 저장됨"]
+    if ProcessInfo.processInfo.environment["TP_SETTINGS_NATIVE_DWELL"] == "1" {
+      tap("실제 시간으로 방문 기록", in: app)
+      XCTAssertTrue(app.staticTexts["속초시 체류 후보 확인됨"].waitForExistence(timeout: 25))
+      XCTAssertFalse(visit.exists, "A visit appeared when only a dwell candidate was expected")
+      let error = app.staticTexts["offline-visit-error"]
+      let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in visit.exists || error.exists }, object: nil)
+      XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 350), .completed)
+      XCTAssertTrue(visit.exists, error.exists ? error.label : "The native visit was not recorded")
+    } else {
+      tap("합성 위치로 방문 기록", in: app)
+      XCTAssertTrue(visit.waitForExistence(timeout: 15))
+    }
     tap("시험 사진 첨부", in: app)
     let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
     XCTAssertTrue(photo.waitForExistence(timeout: 15), "The isolated photo picker did not show the synthetic photo")

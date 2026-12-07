@@ -16,7 +16,7 @@ import threading
 import uuid
 from PIL import Image
 from settings_fixture import HOST, make_certificate, pack_resources, require
-from settings_storage import inspect_location_timing, inspect_map, sqlite_rows, unique_file
+from settings_storage import inspect_location_timing, inspect_map, inspect_native_dwell, sqlite_rows, unique_file
 
 
 HERE = Path(__file__).resolve().parent
@@ -108,7 +108,7 @@ def configured_run(source, variables):
     return path
 
 
-def inspect_visit(container, region_id):
+def inspect_visit(container, region_id, native_dwell):
     database = unique_file(container, 'trip-painting-v1.db')
     visits = sqlite_rows(database, 'SELECT id,owner_id,region_id,source,started_at,confirmed_at,deleted_at FROM visits')
     photos = sqlite_rows(database, 'SELECT id,owner_id,visit_id,uri FROM photos')
@@ -117,7 +117,8 @@ def inspect_visit(container, region_id):
             'unexpected visit, photo or foreign key state')
     [(visit, owner, region, source, started, confirmed, deleted)] = visits
     [(photo, photo_owner, parent, uri)] = photos
-    require((owner, region, source, confirmed - started, deleted) == ('guest', region_id, 'gps', 300_000, None)
+    fresh_dwell = 300_000 <= confirmed - started <= 330_000 if native_dwell else confirmed - started == 300_000
+    require((owner, region, source, deleted) == ('guest', region_id, 'gps', None) and fresh_dwell
             and (photo_owner, parent) == (owner, visit), 'the saved photo or visit is linked to the wrong record')
     require([entry[1:] for entry in outbox] == [
         (owner, 'photo', photo, 'upsert', 0), (owner, 'visit', visit, 'upsert', 0)],
@@ -194,7 +195,7 @@ def visible_product_map(attachments, output):
 
 
 def verify_tests(test_run, output, device, resources, region, fixture=None,
-                 offline_visit=False, product_map=False, location_watch=False):
+                 offline_visit=False, product_map=False, location_watch=False, native_dwell=False):
     mac_environment = ({
         'TP_SETTINGS_PORT': str(fixture.server_address[1]),
         'TP_SETTINGS_CERT': base64.b64encode((fixture.keys / 'fixture.der').read_bytes()).decode('ascii'),
@@ -209,7 +210,8 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
             variables = mac_environment or {'TP_SETTINGS_MODE': 'embedded-online' if online else 'embedded-offline'}
             configured = configured_run(test_run, {**variables, 'TP_SETTINGS_REGION': region,
                                                    'TP_SETTINGS_OFFLINE_VISIT': '1' if offline_visit else '0',
-                                                   'TP_SETTINGS_PRODUCT_MAP': '1' if product_map else '0'})
+                                                   'TP_SETTINGS_PRODUCT_MAP': '1' if product_map else '0',
+                                                   'TP_SETTINGS_NATIVE_DWELL': '1' if native_dwell else '0'})
             proof = output / f'{name}.xcresult'
             try:
                 with (output / f'{name}.log').open('w') as log:
@@ -218,7 +220,8 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
                         '-destination', f'platform=iOS Simulator,id={device}', '-parallel-testing-enabled', 'NO',
                         '-only-testing:' + TARGET + '/SettingsUITests/test' + name.capitalize(),
                         '-resultBundlePath', str(proof),
-                    ], check=True, stdout=log, stderr=subprocess.STDOUT, timeout=200)
+                    ], check=True, stdout=log, stderr=subprocess.STDOUT,
+                       timeout=470 if name == 'record' and native_dwell else 200)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 with (output / f'{name}-runtime-private.log').open('w') as log:
                     subprocess.run(['xcrun', 'simctl', 'spawn', device, 'log', 'show', '--last', '3m',
@@ -233,10 +236,12 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
             data = inspect_map(container, BUNDLE)
             write_json(output / f'{name}-storage.json', data)
             if offline_visit and not online:
-                data['visitEvidence'] = inspect_visit(container, data['plan']['regionId'])
+                data['visitEvidence'] = inspect_visit(container, data['plan']['regionId'], native_dwell)
                 write_json(output / f'{name}-visit.json', data['visitEvidence'])
             if name == 'location':
                 data['locationEvidence'] = json.loads((container / 'Documents/settings-location-observation.json').read_bytes())
+            if name == 'record' and native_dwell:
+                data['nativeDwellEvidence'] = json.loads((container / 'Documents/settings-native-dwell.json').read_bytes())
             if fixture:
                 return data, fixture.snapshot(), fixture.server_address[1]
 
@@ -246,6 +251,15 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
                     'the embedded listener did not match the test phase')
             wire = json.loads((documents / 'settings-loopback-traffic.json').read_bytes())
             return data, {'requests': wire['requests'], 'errors': wire['rejections']}, int((documents / 'settings-loopback-port.txt').read_text())
+
+        def phase_with_location(name, speed):
+            run('xcrun', 'simctl', 'privacy', device, 'grant', 'location', BUNDLE)
+            run('xcrun', 'simctl', 'location', device, 'start', f'--speed={speed}', '--interval=2',
+                '38.2045,128.5918', '38.2045,128.5940')
+            try:
+                return phase(name)
+            finally:
+                run('xcrun', 'simctl', 'location', device, 'clear')
 
         prepared, before, _ = phase('prepare')
         require(prepared['packId'] and len(prepared['regions']) == 1 and not prepared['tiles'] and
@@ -271,20 +285,18 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
         baseline_pid = downloaded.pop('pid')
         phase_pids = {baseline_pid}
         if offline_visit:
-            recorded, record_wire, record_port = phase('record')
+            recorded, record_wire, record_port = phase_with_location('record', 0.2) if native_dwell else phase('record')
             visit_evidence = recorded.pop('visitEvidence')
+            if native_dwell:
+                dwell_evidence = recorded.pop('nativeDwellEvidence')
+                write_json(output / 'foreground-dwell.json', dwell_evidence)
+                dwell_timing = inspect_native_dwell(dwell_evidence, visit_evidence['visits'][0])
             record_pid = recorded.pop('pid')
             require(record_pid != baseline_pid and recorded == downloaded and record_wire == wire and record_port == port,
                     'saving the visit or photo changed the map pack or started map traffic')
             phase_pids.add(record_pid)
         if location_watch:
-            run('xcrun', 'simctl', 'privacy', device, 'grant', 'location', BUNDLE)
-            run('xcrun', 'simctl', 'location', device, 'start', '--speed=0.5', '--interval=2',
-                '38.2045,128.5918', '38.2045,128.5940')
-            try:
-                observed, observed_wire, observed_port = phase('location')
-            finally:
-                run('xcrun', 'simctl', 'location', device, 'clear')
+            observed, observed_wire, observed_port = phase_with_location('location', 0.5)
             location = observed.pop('locationEvidence')
             write_json(output / 'foreground-location.json', location)
             location_timing = inspect_location_timing(location, observed['plan']['regionId'])
@@ -316,6 +328,8 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
             result['productMapPixels'] = product_pixels
         if location_watch:
             result['foregroundSimulatorLocation'] = location_timing
+        if native_dwell:
+            result['foregroundSimulatorDwell'] = dwell_timing
         write_json(output / 'summary.json', result)
     finally:
         if fixture and not stopped:
@@ -333,12 +347,13 @@ def main():
     parser.add_argument('--offline-visit', action='store_true', help='also save a synthetic visit and photo after the fixture stops')
     parser.add_argument('--product-map', action='store_true', help='verify the actual map and region detail routes')
     parser.add_argument('--location-watch', action='store_true', help='verify real foreground collection of simulator locations')
+    parser.add_argument('--native-dwell', action='store_true', help='record the visit from simulator locations over five real minutes')
     args = parser.parse_args()
     if args.offline_visit and not args.embedded:
         parser.error('the offline visit trial requires the bundled fixture')
     if args.product_map and not args.offline_visit:
         parser.error('the product map trial requires an isolated visit and photo')
-    if args.location_watch and not args.offline_visit:
+    if (args.location_watch or args.native_dwell) and not args.offline_visit:
         parser.error('the location trial requires an isolated visit and photo')
     stage = args.stage.resolve()
     require(stage.parent == (HERE / '.build').resolve(), 'expected an isolated settings build')
@@ -347,7 +362,7 @@ def main():
     app = product / 'Debug-iphonesimulator/TripPainting.app'
     info = plistlib.loads((app / 'Info.plist').read_bytes())
     require(info['CFBundleIdentifier'] == BUNDLE, 'the target is not the settings test app')
-    require(not args.location_watch or 'NSLocationWhenInUseUsageDescription' in info,
+    require(not (args.location_watch or args.native_dwell) or 'NSLocationWhenInUseUsageDescription' in info,
             'the build does not include the isolated location trial')
     require(args.embedded == (app / 'SettingsFixtureResources.json').is_file(), 'the build does not match the requested fixture mode')
     catalog = json.loads((stage / 'product-source/data/reviewed-background-map.json').read_bytes())
@@ -367,7 +382,7 @@ def main():
                     run('xcrun', 'simctl', 'addmedia', device, str(photo), timeout=60)
                 verify_tests(test_run, output, device, resources, args.region_name,
                              offline_visit=args.offline_visit, product_map=args.product_map,
-                             location_watch=args.location_watch)
+                             location_watch=args.location_watch, native_dwell=args.native_dwell)
             else:
                 make_certificate(keys, 'fixture', 'DNS:' + HOST)
                 with Fixture(keys, resources) as fixture:

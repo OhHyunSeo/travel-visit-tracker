@@ -6,7 +6,7 @@ import { randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { expo } from '../app.json';
 import { findRegion } from '../product-source/data/regions';
-import { advanceDwell } from '../product-source/domain/dwell';
+import { advanceDwell, dwellPolicy } from '../product-source/domain/dwell';
 import { boundaryDistance } from '../product-source/domain/geometry';
 import { attachPhoto, resolvePhotoUri } from '../product-source/services/photos.native';
 import { startTracking, stopTracking } from '../product-source/services/tracking';
@@ -14,6 +14,12 @@ import { getRepository } from '../product-source/storage/database';
 import { Button } from '../product-source/ui/Button';
 
 const regionId = 'gb:91817680B43621567480447';
+
+function writeLocationEvidence(name, evidence) {
+  const file = new File(Paths.document, name);
+  file.create({ overwrite: true });
+  file.write(JSON.stringify(evidence));
+}
 
 async function observeSimulatorLocation(repository) {
   const started = Date.now();
@@ -39,9 +45,43 @@ async function observeSimulatorLocation(repository) {
   if (after.recording || after.candidate || after.diagnostics.collectorMode !== 'off') {
     throw new Error('시험 위치 수집기가 중지되지 않았습니다.');
   }
-  const file = new File(Paths.document, 'settings-location-observation.json');
-  file.create({ overwrite: true });
-  file.write(JSON.stringify(evidence));
+  writeLocationEvidence('settings-location-observation.json', evidence);
+}
+
+async function recordVisitFromSimulator(repository, onCandidate) {
+  const start = Date.now();
+  let firstNewSampleAt;
+  let evidence;
+  await startTracking(false);
+  try {
+    while (!evidence && Date.now() - start < dwellPolicy.dwellMs + 45_000) {
+      const { candidate, diagnostics, visits } = await repository.snapshot(false);
+      if (visits.length !== 0) {
+        const [visit] = visits;
+        if (visits.length !== 1 || firstNewSampleAt === undefined || visit.regionId !== regionId ||
+            visit.confirmedAt - visit.startedAt < dwellPolicy.dwellMs) {
+          throw new Error('위치 수집에서 방문이 예상과 다르게 저장됐습니다.');
+        }
+        evidence = { start, firstNewSampleAt, checkedAt: Date.now(),
+          visitId: visit.id, startedAt: visit.startedAt, confirmedAt: visit.confirmedAt };
+      } else {
+        if (firstNewSampleAt === undefined && candidate?.regionId === regionId &&
+            candidate.confirmedAt === null && diagnostics.collectorMode === 'foreground' &&
+            diagnostics.lastSampleAt >= start) {
+          firstNewSampleAt = diagnostics.lastSampleAt;
+          onCandidate();
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+  } finally {
+    await stopTracking();
+  }
+  const after = await repository.snapshot(false);
+  if (!evidence || after.recording || after.candidate || after.diagnostics.collectorMode !== 'off') {
+    throw new Error('실제 시간의 방문 기록 또는 수집 중지를 확인하지 못했습니다.');
+  }
+  writeLocationEvidence('settings-native-dwell.json', evidence);
 }
 
 async function replayVisit(repository) {
@@ -90,6 +130,7 @@ export default function OfflineVisitTrial() {
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [locationObserved, setLocationObserved] = useState(false);
+  const [dwellCandidate, setDwellCandidate] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -122,6 +163,10 @@ export default function OfflineVisitTrial() {
       {error ? <Text testID="offline-visit-error">{error}</Text> : null}
       {snapshot && !visit && <Button title="합성 위치로 방문 기록" disabled={busy}
         onPress={() => void perform(replayVisit)} />}
+      {expo.extra?.settingsLocationTrial && snapshot && !visit &&
+        <Button title="실제 시간으로 방문 기록" disabled={busy} onPress={() => void perform(repository =>
+          recordVisitFromSimulator(repository, () => setDwellCandidate(true)))} />}
+      {dwellCandidate && !visit && <Text>속초시 체류 후보 확인됨</Text>}
       {visit && <Text>시험 방문 한 건 저장됨</Text>}
       {visit && !photo && <Button title="시험 사진 첨부" disabled={busy}
         onPress={() => void perform(() => attachPhoto(visit.id))} />}
