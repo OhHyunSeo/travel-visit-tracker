@@ -66,6 +66,8 @@ python3 -B qa/map-transport/ios-rn/run-settings-simulator.py \
   docs/test-results/map-settings-offline-visit --embedded --offline-visit
 ```
 
+같은 명령에 `--product-map`을 더하면 앱을 다시 연 뒤 실제 지도 탭과 지역 상세 화면을 검사합니다. 저장된 기록을 읽어 속초시를 고르고 경계 지도, 저장 지도, 경계 지도 순으로 전환합니다. 각 화면에서 타일과 방문 지역 색을 비교하고, 지역 상세의 사진이 앞서 첨부한 합성 사진인지 확인합니다. 시험 앱은 계정 로그인과 자동 수집을 시작하지 않습니다.
+
 ## iPhone 실기기에서 확인
 
 같은 소스를 개발용으로 서명합니다. 기존 여행색칠과 다른 앱 식별자를 씁니다. 시험 앱을 연결한 iPhone에 설치한 뒤, Mac과 iPhone을 같은 네트워크에 연결하고 iPhone의 잠금을 해제합니다.

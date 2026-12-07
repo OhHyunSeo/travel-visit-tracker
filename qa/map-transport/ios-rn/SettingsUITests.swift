@@ -29,6 +29,43 @@ final class SettingsUITests: XCTestCase {
     button.tap()
   }
 
+  private func capture(_ name: String, in app: XCUIApplication) {
+    // MapLibre and the photo loader draw independently of XCTest's UI idle state.
+    Thread.sleep(forTimeInterval: 2)
+    let attachment = XCTAttachment(screenshot: app.screenshot())
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+  }
+
+  private func verifyProductMap(in app: XCUIApplication) {
+    tap("제품 지도 탭 열기", in: app)
+    XCTAssertTrue(app.staticTexts["여행으로 채우는 지도"].waitForExistence(timeout: 15))
+    let count = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "1 / ")).firstMatch
+    XCTAssertTrue(count.waitForExistence(timeout: 10), "The product screen did not show one visited region")
+    tap("지역 찾기", in: app)
+    let search = app.textFields["지역 이름"]
+    XCTAssertTrue(search.waitForExistence(timeout: 10))
+    search.tap()
+    search.typeText("Sokcho-si")
+    tap("✓ Sokcho-si", in: app)
+    XCTAssertTrue(app.staticTexts["방문한 지역"].waitForExistence(timeout: 10))
+    capture("Product Boundary Before Toggle", in: app)
+
+    tap("저장 지도 보기", in: app)
+    XCTAssertTrue(app.buttons["경계 지도만 보기"].waitForExistence(timeout: 10))
+    capture("Product Saved Map With Visit", in: app)
+    XCTAssertFalse(app.staticTexts["저장 지도를 열지 못했습니다."].exists)
+
+    tap("경계 지도만 보기", in: app)
+    XCTAssertTrue(app.buttons["저장 지도 보기"].waitForExistence(timeout: 10))
+    capture("Product Boundary After Toggle", in: app)
+    tap("사진과 방문 기록 보기", in: app)
+    XCTAssertTrue(app.staticTexts["방문 내역 1건"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.images["이 지역의 추억 사진"].waitForExistence(timeout: 10))
+    capture("Product Visit Photo", in: app)
+  }
+
   func testPrepare() throws {
     let app = try launchTrial()
     let region = try XCTUnwrap(ProcessInfo.processInfo.environment["TP_SETTINGS_REGION"])
@@ -73,6 +110,10 @@ final class SettingsUITests: XCTestCase {
       XCTAssertTrue(app.staticTexts["시험 방문 한 건 저장됨"].waitForExistence(timeout: 15))
       XCTAssertTrue(app.staticTexts["저장된 시험 사진 표시됨"].waitForExistence(timeout: 15))
       tap("지도 설정으로 돌아가기", in: app)
+    }
+    if ProcessInfo.processInfo.environment["TP_SETTINGS_PRODUCT_MAP"] == "1" {
+      verifyProductMap(in: app)
+      return
     }
     tap("저장 지도 시험 표시", in: app)
     XCTAssertTrue(app.staticTexts["저장 지도 렌더 완료"].waitForExistence(timeout: 25))

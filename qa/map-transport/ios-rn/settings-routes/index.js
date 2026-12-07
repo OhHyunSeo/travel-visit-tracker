@@ -13,6 +13,7 @@ export default function SettingsTrial() {
         <BackgroundMapStatus />
         <Button secondary title="저장 지도 시험 표시" onPress={() => router.push('/map')} />
         <Button secondary title="오프라인 방문 시험" onPress={() => router.push('/visit')} />
+        <Button secondary title="제품 지도 탭 열기" onPress={() => router.push('/product-map')} />
       </ScrollView>
     </SafeAreaView>
   );

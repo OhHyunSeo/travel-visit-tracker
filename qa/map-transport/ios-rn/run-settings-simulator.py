@@ -140,23 +140,52 @@ def inspect_visit(container, region_id):
             'photoSHA256': sha256(content).hexdigest()}
 
 
-def visible_map(attachments):
+def screenshot_file(attachments, name):
     manifest = json.loads((attachments / 'manifest.json').read_bytes())
     images = [entry for test in manifest for entry in test['attachments']
-              if 'Saved Map After Offline Restart' in entry.get('suggestedHumanReadableName', '')]
-    require(len(images) == 1, 'missing the offline map screenshot')
+              if name in entry.get('suggestedHumanReadableName', '')]
+    require(len(images) == 1, f'expected one screenshot named {name}')
     file = (attachments / images[0]['exportedFileName']).resolve()
     require(file.is_relative_to(attachments.resolve()), 'screenshot is outside the owned attachments')
-    with Image.open(file) as screenshot:
+    return file
+
+
+def screenshot_colors(attachments, name, targets):
+    with Image.open(screenshot_file(attachments, name)) as screenshot:
         width, height = screenshot.size
         central = screenshot.crop((width // 4, height // 4, width * 3 // 4, height * 3 // 4)).convert('RGB')
-        pixels = sum(abs(r - 45) <= 3 and abs(g - 100) <= 3 and abs(b - 233) <= 3
-                     for r, g, b in central.getdata())
-    require(pixels >= central.width * central.height * 0.05, 'the offline screenshot did not show the synthetic tile')
+    palette = central.getcolors(maxcolors=central.width * central.height)
+    counts = {}
+    for key, (color, tolerance) in targets.items():
+        counts[key] = sum(count for count, pixel in palette
+                          if all(abs(value - expected) <= tolerance for value, expected in zip(pixel, color)))
+    return counts, central.width * central.height
+
+
+def visible_map(attachments):
+    counts, area = screenshot_colors(attachments, 'Saved Map After Offline Restart', {'tile': ((45, 100, 233), 3)})
+    require(counts['tile'] >= area * 0.05, 'the offline screenshot did not show the synthetic tile')
+    return counts['tile']
+
+
+def visible_product_map(attachments, output):
+    colors = {'tile': ((45, 100, 233), 3), 'selected': ((17, 212, 196), 4),
+              'selectedOverTile': ((32, 150, 216), 9)}
+    before, _ = screenshot_colors(attachments, 'Product Boundary Before Toggle', colors)
+    saved, area = screenshot_colors(attachments, 'Product Saved Map With Visit', colors)
+    after, _ = screenshot_colors(attachments, 'Product Boundary After Toggle', colors)
+    photo, _ = screenshot_colors(attachments, 'Product Visit Photo', {'photo': ((24, 188, 91), 4)})
+    pixels = {'boundaryBefore': before, 'saved': saved, 'boundaryAfter': after, 'photo': photo['photo']}
+    write_json(output / 'product-map-pixels.json', pixels)
+    require(before['tile'] == after['tile'] == 0 and min(before['selected'], after['selected']) >= 1000,
+            'the boundary-only map did not show the selected visited region both times')
+    require(saved['tile'] >= area * 0.05 and saved['selectedOverTile'] >= 1000,
+            'the product map did not show the saved tile and selected region together')
+    require(photo['photo'] >= 1000, 'the product visit page did not show the selected synthetic photo')
     return pixels
 
 
-def verify_tests(test_run, output, device, resources, region, fixture=None, offline_visit=False):
+def verify_tests(test_run, output, device, resources, region, fixture=None, offline_visit=False, product_map=False):
     mac_environment = ({
         'TP_SETTINGS_PORT': str(fixture.server_address[1]),
         'TP_SETTINGS_CERT': base64.b64encode((fixture.keys / 'fixture.der').read_bytes()).decode('ascii'),
@@ -170,7 +199,8 @@ def verify_tests(test_run, output, device, resources, region, fixture=None, offl
             online = name in ('prepare', 'download')
             variables = mac_environment or {'TP_SETTINGS_MODE': 'embedded-online' if online else 'embedded-offline'}
             configured = configured_run(test_run, {**variables, 'TP_SETTINGS_REGION': region,
-                                                   'TP_SETTINGS_OFFLINE_VISIT': '1' if offline_visit else '0'})
+                                                   'TP_SETTINGS_OFFLINE_VISIT': '1' if offline_visit else '0',
+                                                   'TP_SETTINGS_PRODUCT_MAP': '1' if product_map else '0'})
             proof = output / f'{name}.xcresult'
             try:
                 with (output / f'{name}.log').open('w') as log:
@@ -243,7 +273,9 @@ def verify_tests(test_run, output, device, resources, region, fixture=None, offl
                 reopened_port == port, 'storage changed after offline relaunch')
         run('xcrun', 'xcresulttool', 'export', 'attachments', '--path', str(output / 'offline.xcresult'),
             '--output-path', str(output / 'offline-attachments'))
-        colored = visible_map(output / 'offline-attachments')
+        attachments = output / 'offline-attachments'
+        product_pixels = visible_product_map(attachments, output) if product_map else None
+        colored = product_pixels['saved']['tile'] if product_pixels else visible_map(attachments)
         result = {'passed': True, 'regionId': reopened['plan']['regionId'],
                  'zoomRange': [reopened['plan']['minZoom'], reopened['plan']['maxZoom']],
                  'fixtureLocation': 'mac' if fixture else 'embedded',
@@ -251,6 +283,8 @@ def verify_tests(test_run, output, device, resources, region, fixture=None, offl
                  'offlineTileColorPixels': colored, 'tiles': len(reopened['tiles']), 'budget': reopened['budget']}
         if offline_visit:
             result.update(offlineVisits=1, offlinePhotos=1, matchingPhotoAfterRestart=True, offlineNewMapRequests=0)
+        if product_pixels:
+            result['productMapPixels'] = product_pixels
         write_json(output / 'summary.json', result)
     finally:
         if fixture and not stopped:
@@ -266,9 +300,12 @@ def main():
     parser.add_argument('results', type=Path)
     parser.add_argument('--embedded', action='store_true', help='use the bundled server instead of opening a Mac server')
     parser.add_argument('--offline-visit', action='store_true', help='also save a synthetic visit and photo after the fixture stops')
+    parser.add_argument('--product-map', action='store_true', help='verify the actual map and region detail routes')
     args = parser.parse_args()
     if args.offline_visit and not args.embedded:
         parser.error('the offline visit trial requires the bundled fixture')
+    if args.product_map and not args.offline_visit:
+        parser.error('the product map trial requires an isolated visit and photo')
     stage = args.stage.resolve()
     require(stage.parent == (HERE / '.build').resolve(), 'expected an isolated settings build')
     product = stage / 'DerivedData/Build/Products'
@@ -292,7 +329,8 @@ def main():
                     photo = keys / 'SyntheticTripPhoto.png'
                     Image.new('RGB', (32, 24), (24, 188, 91)).save(photo)
                     run('xcrun', 'simctl', 'addmedia', device, str(photo), timeout=60)
-                verify_tests(test_run, output, device, resources, args.region_name, offline_visit=args.offline_visit)
+                verify_tests(test_run, output, device, resources, args.region_name,
+                             offline_visit=args.offline_visit, product_map=args.product_map)
             else:
                 make_certificate(keys, 'fixture', 'DNS:' + HOST)
                 with Fixture(keys, resources) as fixture:

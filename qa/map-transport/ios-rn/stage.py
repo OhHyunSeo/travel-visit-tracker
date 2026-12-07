@@ -95,12 +95,19 @@ def stage(name, sdk, settings_catalog=None, embedded=False):
     modules = ['expo', 'expo-constants', 'expo-sqlite', 'react', 'react-native', '@maplibre/maplibre-react-native']
     if settings_catalog:
         modules += ['expo-crypto', 'expo-file-system', 'expo-image-picker', 'expo-linking', 'expo-router',
-                    'react-native-safe-area-context', 'react-native-screens']
+                    'expo-location', 'expo-secure-store', 'expo-task-manager', 'react-native-safe-area-context',
+                    'react-native-screens', 'zustand']
     (target / 'package.json').write_text(json.dumps({'name': 'trip-painting-rn-map-qa', 'version': '0.1.0',
         'private': True, 'main': 'index.js', 'dependencies': {key: deps[key] for key in modules}}))
     if settings_catalog:
-        shutil.copytree(PRODUCT / 'src', target / 'product-source')
-        shutil.copyfile(settings_catalog, target / 'product-source' / 'data' / 'reviewed-background-map.json')
+        product = target / 'product-routes'
+        shutil.copytree(PRODUCT / 'src', product / 'src')
+        (target / 'product-source').symlink_to(product / 'src', target_is_directory=True)
+        shutil.copyfile(settings_catalog, product / 'src/data/reviewed-background-map.json')
+        for name in ('(tabs)/index.tsx', 'region/[id].tsx'):
+            destination = product / 'app' / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(PRODUCT / 'app' / name, destination)
         shutil.copyfile(HERE / 'settings-entry.js', target / 'index.js')
         shutil.copytree(HERE / 'settings-routes', target / 'settings-routes')
     else:
