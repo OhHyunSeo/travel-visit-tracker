@@ -17,9 +17,14 @@ SELECTED_REGION_RGB = (48, 74, 74)
 SELECTED_REGION_WITH_RASTER_RGB = (141, 84, 59)
 SELECTED_BORDER_RGB = (255, 255, 255)
 UNSELECTED_COLORS = ((38, 60, 61), (203, 91, 49), (82, 113, 112))
+VISITED_RGB = (17, 212, 196)
 
 
-def map_frame(data, *, product_tab=False, zoom=8):
+def visited_tint(color, opacity):
+    return tuple(round(base * (1 - opacity) + overlay * opacity) for base, overlay in zip(color, VISITED_RGB))
+
+
+def map_frame(data, *, product_tab=False, zoom=8, visited_overlay=False):
     if not data or len(data) > PNG_LIMIT:
         raise ValueError('Invalid product map screenshot size')
     with Image.open(io.BytesIO(data), formats=('PNG',)) as frame:
@@ -35,7 +40,13 @@ def map_frame(data, *, product_tab=False, zoom=8):
         region_colors = unselected if product_tab else (
             SELECTED_REGION_RGB, selected_raster, SELECTED_BORDER_RGB,
         )
-        colors = (raster_rgb, BACKGROUND_RGB, *region_colors)
+        raster_colors = (raster_rgb,)
+        if visited_overlay:
+            # The pinned RegionMap uses mint at 0.35 over raster and 0.72 over the boundary background.
+            tint = visited_tint(raster_rgb, .35)
+            raster_colors += (tint,)
+            region_colors += (tint, visited_tint(BACKGROUND_RGB, .72))
+        colors = set((*raster_colors, BACKGROUND_RGB, *region_colors))
         matches = {color: set() for color in colors}
         # Sample the central map area below the fixture controls. The selected
         # region's opaque fill can cover the middle of the saved raster tile.
@@ -48,7 +59,7 @@ def map_frame(data, *, product_tab=False, zoom=8):
                     if all(abs(component - expected) <= 3 for component, expected in zip(pixel, color)):
                         matches[color].add((x, y))
     region = set.union(*(matches[color] for color in region_colors))
-    return (width, height), matches[raster_rgb], len(matches[BACKGROUND_RGB]), region
+    return (width, height), set.union(*(matches[color] for color in raster_colors)), len(matches[BACKGROUND_RGB]), region
 
 
 def frame_matches(phase, samples):
@@ -65,12 +76,12 @@ def adjacent_frame_matches(phase, left, right):
     return len(left[1]) >= 40 and len(right[1]) >= 40 and len(region) >= 40
 
 
-def verify_product_map_frames(directory, *, product_tab=False, zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False):
+def verify_product_map_frames(directory, *, product_tab=False, zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, visited_overlay=False):
     zoom = 9 if multi_zoom or adjacent_tiles or row_tiles else zoom
     phases = TAB_PHASES if product_tab else PHASES
-    frames = {phase: map_frame(read_bounded(directory / f'{phase}.png', PNG_LIMIT), product_tab=product_tab, zoom=zoom)
+    frames = {phase: map_frame(read_bounded(directory / f'{phase}.png', PNG_LIMIT), product_tab=product_tab, zoom=zoom, visited_overlay=visited_overlay)
               for phase in phases}
-    left_frames = {phase: map_frame(read_bounded(directory / f'{phase}.png', PNG_LIMIT), product_tab=product_tab, zoom=8)
+    left_frames = {phase: map_frame(read_bounded(directory / f'{phase}.png', PNG_LIMIT), product_tab=product_tab, zoom=8, visited_overlay=visited_overlay)
                    for phase in phases} if adjacent_tiles or row_tiles else {}
     if len({samples[0] for samples in frames.values()}) != 1:
         raise ValueError('Product map screenshot dimensions changed during the switch')

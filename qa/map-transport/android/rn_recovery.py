@@ -314,7 +314,9 @@ def collect_post_map(directory, visual, persistence):
 
 def capture_recovery(key_path, apk, relay, java, identity, destination, expected_hash, *, reopening=False,
                      product_map=False, product_tab=False, source_bounds=False, zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, row_pan=False, small_pan=False, midpoint_return=False, horizontal_small_pan=False,
-                       observe_coarse_return=False, airplane_mode=False):
+                       observe_coarse_return=False, airplane_mode=False, offline_visit_photo=False):
+    if offline_visit_photo and not airplane_mode:
+        raise ValueError('Offline visit and photo requires the row airplane-mode trial')
     if airplane_mode and not (reopening and product_tab and source_bounds and row_tiles):
         raise ValueError('Airplane mode requires reopening the two-row product tab')
     port, apk_hash = read_apk(apk, RN_TAB_APK_LIMIT if product_tab else RN_APK_LIMIT)
@@ -413,6 +415,11 @@ def capture_recovery(key_path, apk, relay, java, identity, destination, expected
         else:
             checks = persistence()
         result['reopened'] = checks['reopened']
+        if offline_visit_photo:
+            from offline_visit_photo_trial import run_offline_visit_photo
+            write_capture(destination / 'initial-offline-map.json', json.dumps(result, sort_keys=True).encode())
+            result['offlineVisitPhoto'] = run_offline_visit_photo(
+                key_path, command, destination / 'visit-photo', destination, port, expected_hash, pid)
     return result
 
 

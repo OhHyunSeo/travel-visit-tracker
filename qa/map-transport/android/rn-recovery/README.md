@@ -101,6 +101,19 @@ observations. The map phase still checks both tile colors, pack identity,
 unchanged journal and zero new requests. Use `--airplane-mode` with the
 corresponding product-tab flags to replay this evidence.
 
+For P3-04 visit and photo coverage, stage the same pinned product's source,
+map tab and region detail with the fixture's `index.js`, `map-route-layout.js`,
+`offline-visit-photo.js` and picker Metro configuration. Run the row airplane
+test with `--rn-offline-visit-photo`. The standard map-only phase still proves
+that visit storage is absent. The continuation then runs seven synthetic
+observations through the product location service over five minutes in the
+same owned guest and opens the product region detail. The test first attempts
+Android's picker with the sole synthetic MediaStore image. If the system
+picker cannot select it, the QA-only resolver supplies the same synthetic
+image to the product attachment path. The evidence records which picker
+was used. After process restart the host compares the visit, photo, backup
+queue, photo bytes, both map tiles, and request journal.
+
 To diagnose row-pack preparation with the existing APK, supply the pinned
 traced three-connection relay from the current `FixtureLoopbackRelay.java`
 build with `--rn-row-tiles`. The runner saves the app's PID-filtered transport

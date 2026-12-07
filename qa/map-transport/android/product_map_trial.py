@@ -45,18 +45,19 @@ def verify_map_log(data, pid, *, product_tab=False):
 
 
 def verify_product_map(directory, pid, *, product_tab=False, package=None, zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, row_pan=False, small_pan=False, midpoint_return=False, horizontal_small_pan=False,
-                       observe_coarse_return=False):
+                       observe_coarse_return=False, visit_storage=False):
     verify_map_log(read_bounded(directory/'map.log',LOG_LIMIT),pid,product_tab=product_tab)
     if small_pan:
         verify_map_log(read_bounded(directory/'map-log-before-small-pan.log',LOG_LIMIT),pid,product_tab=product_tab)
     phases = TAB_PHASES if product_tab else PHASES
-    result = verify_product_map_frames(directory, product_tab=product_tab, zoom=zoom, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles)
+    result = verify_product_map_frames(directory, product_tab=product_tab, zoom=zoom, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles, visited_overlay=visit_storage)
     if product_tab:
         for phase in phases:
             layout = read_bounded(directory / f'{phase}.xml', UI_LIMIT)
             toggle_center(layout, package, result['dimensions'], title=TAB_BUTTONS[phase])
-        if read_bounded(directory / 'visit-storage.txt', 32) != b'absent\n':
-            raise ValueError('The product map trial opened visit storage')
+        expected_storage = b'present\n' if visit_storage else b'absent\n'
+        if read_bounded(directory / 'visit-storage.txt', 32) != expected_storage:
+            raise ValueError('The product map trial found unexpected visit storage')
         result['route'] = '/(tabs)/index'
     if row_pan:
         from row_pan_trial import verify_row_pan
@@ -68,13 +69,13 @@ def verify_product_map(directory, pid, *, product_tab=False, package=None, zoom=
     return {'pid': pid, 'phases': list(phases), 'transportCalls': 0, **result}
 
 
-def wait_for_frame(command, destination, phase, package, activity, pid, *, product_tab=False, zoom=8, adjacent_tiles=False, row_tiles=False, row_pan=False):
+def wait_for_frame(command, destination, phase, package, activity, pid, *, product_tab=False, zoom=8, adjacent_tiles=False, row_tiles=False, row_pan=False, visited_overlay=False):
     deadline = time.monotonic() + 18
     while time.monotonic() < deadline:
         require_foreground(command, activity)
         frame = command(PNG_LIMIT, 'exec-out', 'screencap', '-p')
-        samples = map_frame(frame, product_tab=product_tab, zoom=zoom)
-        matches = (adjacent_frame_matches(phase, map_frame(frame, product_tab=product_tab, zoom=8), samples)
+        samples = map_frame(frame, product_tab=product_tab, zoom=zoom, visited_overlay=visited_overlay)
+        matches = (adjacent_frame_matches(phase, map_frame(frame, product_tab=product_tab, zoom=8, visited_overlay=visited_overlay), samples)
                    if adjacent_tiles or row_tiles else frame_matches(phase, samples))
         if matches:
             require_foreground(command, activity)
@@ -114,14 +115,14 @@ def toggle_center(data, package, dimensions, *, title=None):
 
 
 def capture_product_map(command, destination, package, activity, pid, *, product_tab=False, source_bounds=False, zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, row_pan=False, small_pan=False, midpoint_return=False, horizontal_small_pan=False,
-                       observe_coarse_return=False):
+                       observe_coarse_return=False, visit_storage=False):
     display_zoom = 9 if multi_zoom or adjacent_tiles or row_tiles else zoom
     # Capture the log even when a frame or UI query fails so the saved data can
     # distinguish a spinner, an unhandled toggle and a transport attempt.
     try:
         phases = TAB_PHASES if product_tab else PHASES
         for phase in phases:
-            dimensions = wait_for_frame(command, destination, phase, package, activity, pid, product_tab=product_tab, zoom=display_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles, row_pan=row_pan)
+            dimensions = wait_for_frame(command, destination, phase, package, activity, pid, product_tab=product_tab, zoom=display_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles, row_pan=row_pan, visited_overlay=visit_storage)
             if not product_tab and phase == phases[-1]:
                 continue
             location = f'/data/local/tmp/fixture-product-map-{phase}.xml'
@@ -177,4 +178,4 @@ def capture_product_map(command, destination, package, activity, pid, *, product
         write_capture(destination / 'map.log', capture_map_log(command,pid))
     return verify_product_map(destination, pid, product_tab=product_tab, package=package, zoom=zoom, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles, row_pan=row_pan, small_pan=small_pan,
                               midpoint_return=midpoint_return, horizontal_small_pan=horizontal_small_pan,
-                              observe_coarse_return=observe_coarse_return)
+                              observe_coarse_return=observe_coarse_return, visit_storage=visit_storage)

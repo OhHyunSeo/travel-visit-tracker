@@ -8,6 +8,7 @@ import { planBackgroundMap } from './src/domain/backgroundMapPlan';
 import { recoverInstalledBackgroundMapOperation } from './src/services/backgroundMapRecovery.native';
 import { getBackgroundMapOperationRepository } from './src/storage/database';
 import { ProductMapTrial } from './product-map-trial';
+import { offlineVisitPhotoMode, recoverOfflineVisitPhoto } from './offline-visit-photo';
 
 const mapRoutes = require.context('./app');
 
@@ -96,9 +97,12 @@ function RecoveryEntry({ origin, reopening, productMap, productTab, fixtureZoom 
   const [packId, setPackId] = useState(null);
   useEffect(() => {
     let active = true;
-    void verifyRecovery(origin, reopening, fixtureZoom, fixtureMultiZoom, fixtureAdjacentTiles, fixtureRowTiles).then((pack) => {
-      if (active && (productMap || productTab) && pack) setPackId(pack);
-    });
+    void verifyRecovery(origin, reopening, fixtureZoom, fixtureMultiZoom, fixtureAdjacentTiles, fixtureRowTiles).then(async (pack) => {
+      if (!active || (!productMap && !productTab) || !pack) return;
+      if (reopening && productTab && fixtureRowTiles && offlineVisitPhotoMode())
+        await recoverOfflineVisitPhoto();
+      if (active) setPackId(pack);
+    }).catch((error) => console.error(String(error)));
     return () => { active = false; };
   }, [origin, reopening, productMap, productTab, fixtureZoom, fixtureMultiZoom, fixtureAdjacentTiles, fixtureRowTiles]);
   if (packId && productTab) return <ExpoRoot context={mapRoutes} location="/" />;

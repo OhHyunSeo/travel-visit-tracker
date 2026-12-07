@@ -82,7 +82,8 @@ public final class FixtureStyleServer {
     SSLContext tls = SSLContext.getInstance("TLS");
     tls.init(managers.getKeyManagers(), null, null);
 
-    HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", port), 1);
+    // A row-pack download can open both tile connections at once.
+    HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", port), rows ? 4 : 1);
     server.setHttpsConfigurator(new HttpsConfigurator(tls));
     server.createContext("/", exchange -> {
       String observedPath = "unknown";

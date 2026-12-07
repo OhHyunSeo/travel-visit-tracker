@@ -23,6 +23,8 @@ mkdir -p "$sources" "$assets" "$stage/src" "$stage/app/(tabs)" "$stage/android-u
 git -C "$repo" archive "$1:travel_visit_tracker/src" | tar -xf - -C "$stage/src"
 git -C "$repo" show "$1:travel_visit_tracker/app/(tabs)/index.tsx" > "$stage/app/(tabs)/index.tsx"
 cp "$qa/map-route-layout.js" "$stage/app/_layout.js"
+mkdir "$stage/app/region"
+git -C "$repo" show "$1:travel_visit_tracker/app/region/[id].tsx" > "$stage/app/region/[id].tsx"
 cp -cR -P "$product/node_modules" "$stage/node_modules"
 node - "$product/package.json" "$stage/package.json" <<'JS'
 const fs = require('node:fs');
@@ -39,10 +41,11 @@ const result = Object.fromEntries(modules.map((name) => {
 fs.writeFileSync(process.argv[3], JSON.stringify({ name: 'trip-map-rn-recovery', version: '1.0.0',
   private: true, main: 'index.js', dependencies: result }));
 JS
-cp "$qa/index.js" "$qa/product-map-trial.js" "$stage/"
+cp "$qa/index.js" "$qa/product-map-trial.js" "$qa/offline-visit-photo.js" "$stage/"
 printf '%s\n' '{"expo":{"name":"Trip Map QA","slug":"trip-map-qa","scheme":"tripmapqa","android":{"package":"app.trippainting.maptransportqa.rn"}}}' > "$stage/app.json"
 printf '%s\n' 'module.exports = { presets: ["babel-preset-expo"] };' > "$stage/babel.config.js"
-printf '%s\n' 'module.exports = require("expo/metro-config").getDefaultConfig(__dirname);' > "$stage/metro.config.js"
+cp "$qa/offline-visit-photo-metro.js" "$stage/metro.config.js"
+cp "$qa/offline-visit-photo-picker.js" "$stage/"
 cp "$qa/settings.gradle" "$stage/android/settings.gradle"
 cp "$qa/root.gradle" "$stage/android/build.gradle"
 cp "$qa/app.gradle" "$app/build.gradle"
