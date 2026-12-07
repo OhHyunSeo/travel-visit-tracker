@@ -1,10 +1,23 @@
-"""Read the app and SDK SQLite snapshots from an isolated settings trial."""
+"""Read and verify storage evidence from an isolated settings trial."""
 
 from contextlib import closing
 import json
 import sqlite3
 
 from settings_fixture import require
+
+
+def inspect_location_timing(location, region_id):
+    started, first, latest = (location[key] for key in ('started', 'candidateAt', 'sampleAt'))
+    require(location['regionId'] == region_id and 0 <= location['accuracyM'] <= 50,
+            'the foreground collector did not observe an accurate sample in the selected region')
+    require(started <= latest <= started + 20_000,
+            'no new location sample was observed in the collection window')
+    # Core Location can deliver a cached first fix. The app clears the prior candidate when recording starts.
+    require(started - 120_000 <= first <= latest,
+            'the candidate start is outside the product location age limit or after the latest sample')
+    return {'accuracyM': location['accuracyM'], 'sampleAfterStartMs': latest - started,
+            'cachedCandidateAgeMs': max(0, started - first)}
 
 
 def unique_file(container, name):

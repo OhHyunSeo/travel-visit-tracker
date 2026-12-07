@@ -16,7 +16,7 @@ import threading
 import uuid
 from PIL import Image
 from settings_fixture import HOST, make_certificate, pack_resources, require
-from settings_storage import inspect_map, sqlite_rows, unique_file
+from settings_storage import inspect_location_timing, inspect_map, sqlite_rows, unique_file
 
 
 HERE = Path(__file__).resolve().parent
@@ -287,9 +287,7 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
                 run('xcrun', 'simctl', 'location', device, 'clear')
             location = observed.pop('locationEvidence')
             write_json(output / 'foreground-location.json', location)
-            require(location['regionId'] == observed['plan']['regionId'] and 0 <= location['accuracyM'] <= 50 and
-                    location['started'] <= location['candidateAt'] <= location['sampleAt'] <= location['started'] + 20_000,
-                    'the foreground collector did not save a fresh sample for the visited region')
+            location_timing = inspect_location_timing(location, observed['plan']['regionId'])
             require(observed.pop('visitEvidence') == visit_evidence and observed_wire == wire and observed_port == port,
                     'receiving native location changed the visit, photo or map traffic')
             observed_pid = observed.pop('pid')
@@ -317,8 +315,7 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
         if product_pixels:
             result['productMapPixels'] = product_pixels
         if location_watch:
-            result['foregroundSimulatorLocation'] = {'accuracyM': location['accuracyM'],
-                                                      'delayMs': location['sampleAt'] - location['started']}
+            result['foregroundSimulatorLocation'] = location_timing
         write_json(output / 'summary.json', result)
     finally:
         if fixture and not stopped:
