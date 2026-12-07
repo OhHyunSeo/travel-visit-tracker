@@ -241,6 +241,62 @@ def require_server_closed(port):
             raise ValueError('Synthetic HTTPS port must refuse connections')
 
 
+def read_guest_network(command):
+    def setting(name):
+        return command(128, 'shell', 'settings', 'get', 'global', name).decode().strip()
+
+    return {
+        'airplaneMode': setting('airplane_mode_on'),
+        'wifiSetting': setting('wifi_on'),
+        'mobileDataSetting': setting('mobile_data'),
+        'wifiStatus': command(4096, 'shell', 'cmd', 'wifi', 'status').decode().splitlines(),
+        'defaultNetwork': command(4096, 'shell', 'sh', '-c',
+            "dumpsys connectivity | grep '^[[:space:]]*Active default network:'").decode().strip(),
+    }
+
+
+def guest_is_in_airplane_mode(network):
+    wifi_status = network.get('wifiStatus')
+    wifi_disabled = isinstance(wifi_status, list) and any(
+        isinstance(line, str) and line.strip().lower() in ('wifi is disabled', 'wi-fi is disabled')
+        for line in wifi_status)
+    return (network.get('airplaneMode') == '1' and network.get('wifiSetting') == '0' and wifi_disabled
+            and network.get('mobileDataSetting') == '0' and network.get('defaultNetwork') == 'Active default network: none')
+
+
+def capture_guest_network(command, path):
+    network = read_guest_network(command)
+    write_capture(path, json.dumps(network, sort_keys=True).encode())
+    return network
+
+
+def enable_guest_airplane_mode(command, directory):
+    capture_guest_network(command, directory / 'network-before-toggle.json')
+    command(4096, 'shell', 'cmd', 'connectivity', 'airplane-mode', 'enable')
+    command(4096, 'shell', 'svc', 'wifi', 'disable')
+    command(4096, 'shell', 'svc', 'data', 'disable')
+    deadline = time.monotonic() + 12
+    while True:
+        network = read_guest_network(command)
+        ready = guest_is_in_airplane_mode(network)
+        if ready or time.monotonic() >= deadline:
+            write_capture(directory / 'network-before-reopen.json', json.dumps(network, sort_keys=True).encode())
+            if not ready:
+                raise ValueError('Disposable guest did not reach airplane mode with Wi-Fi and mobile data off')
+            return
+        time.sleep(.25)
+
+
+def verify_airplane_reopen(directory):
+    result = {}
+    for stage in ('before-reopen', 'after-map'):
+        network = json.loads(read_bounded(directory / f'network-{stage}.json', 8192))
+        if not isinstance(network, dict) or not guest_is_in_airplane_mode(network):
+            raise ValueError(f'Guest airplane mode, radio or default network check failed at {stage}')
+        result[stage] = network
+    return result
+
+
 def collect_post_map(directory, visual, persistence):
     """Preserve the persistence result even when visual acceptance fails."""
     report, errors = {}, []
@@ -258,7 +314,9 @@ def collect_post_map(directory, visual, persistence):
 
 def capture_recovery(key_path, apk, relay, java, identity, destination, expected_hash, *, reopening=False,
                      product_map=False, product_tab=False, source_bounds=False, zoom=8, multi_zoom=False, adjacent_tiles=False, row_tiles=False, row_pan=False, small_pan=False, midpoint_return=False, horizontal_small_pan=False,
-                       observe_coarse_return=False):
+                       observe_coarse_return=False, airplane_mode=False):
+    if airplane_mode and not (reopening and product_tab and source_bounds and row_tiles):
+        raise ValueError('Airplane mode requires reopening the two-row product tab')
     port, apk_hash = read_apk(apk, RN_TAB_APK_LIMIT if product_tab else RN_APK_LIMIT)
     if apk_hash != expected_hash:
         raise ValueError('React Native fixture APK hash changed')
@@ -312,6 +370,9 @@ def capture_recovery(key_path, apk, relay, java, identity, destination, expected
         require_server_closed(port)
         reopened = destination / 'reopen'
         reopened.mkdir(mode=0o700)
+        if airplane_mode:
+            write_capture(destination / 'download-before-airplane.json', json.dumps(result, sort_keys=True).encode())
+            enable_guest_airplane_mode(command, reopened)
         if small_pan or row_pan:
             # Only the disposable guest changes. Keep startup records through the
             # longer observation, then require them in the unchanged final gate.
@@ -336,6 +397,9 @@ def capture_recovery(key_path, apk, relay, java, identity, destination, expected
                 checks['styleSha256'] = old_style
             if source_bounds:
                 checks['sourceCoverage'] = verify_captured_bounds(reopened, reopened_pid, multi_zoom=multi_zoom, adjacent_tiles=adjacent_tiles, row_tiles=row_tiles)
+            if airplane_mode:
+                capture_guest_network(command, reopened / 'network-after-map.json')
+                checks['airplaneMode'] = verify_airplane_reopen(reopened)
             return checks
         if product_map or product_tab:
             def visual():
@@ -379,6 +443,7 @@ if __name__ == '__main__':
     parser.add_argument('--reopened-pid', type=int)
     parser.add_argument('--product-map', action='store_true')
     parser.add_argument('--product-tab', action='store_true')
+    parser.add_argument('--airplane-mode', action='store_true', help='Require both guest network snapshots')
     parser.add_argument('--source-bounds', action='store_true')
     parser.add_argument('--zoom', type=int, choices=(8, 9), default=8)
     parser.add_argument('--multi-zoom', action='store_true')
@@ -397,6 +462,8 @@ if __name__ == '__main__':
         parser.error('Choose one screen verification mode')
     if args.source_bounds and not args.product_tab:
         parser.error('--source-bounds requires --product-tab')
+    if args.airplane_mode and not (args.product_tab and args.row_tiles and args.source_bounds):
+        parser.error('--airplane-mode requires --product-tab --row-tiles --source-bounds')
     if args.multi_zoom and (not args.source_bounds or args.zoom != 8):
         parser.error('--multi-zoom requires --source-bounds and default --zoom 8')
     if args.adjacent_tiles and (not args.source_bounds or args.multi_zoom or args.zoom != 8):
@@ -430,6 +497,8 @@ if __name__ == '__main__':
             result[screen_key]['styleSha256'] = old_style
         if args.source_bounds:
             result[screen_key]['sourceCoverage'] = verify_captured_bounds(args.capture / 'reopen', args.reopened_pid, multi_zoom=args.multi_zoom, adjacent_tiles=args.adjacent_tiles, row_tiles=args.row_tiles)
+        if args.airplane_mode:
+            result['productTab']['airplaneMode'] = verify_airplane_reopen(args.capture / 'reopen')
         print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f'React Native recovery capture failed: {error}\n')

@@ -73,7 +73,7 @@ def boot(root, sdk, *, probe_adb=False, fixture_apk=None, render_inputs=None, ra
          offline_pack=False, expected_hash=FIXTURE_APK_SHA256, reopen_inputs=None, expire_pack=False,
          sdk_offline=False, online_recovery=False, verify_refreshed_pack=False, rn_recovery=None, rn_reopen=False,
          rn_product_map=False, rn_product_tab=False, rn_source_bounds=False, rn_zoom=8, rn_multi_zoom=False, rn_adjacent_tiles=False, rn_row_tiles=False, rn_row_pan=False, rn_small_pan=False, rn_midpoint_return=False, rn_horizontal_small_pan=False,
-         rn_observe_coarse_return=False, rn_candidate_removal=None, rn_pause_resume=None):
+         rn_observe_coarse_return=False, rn_candidate_removal=None, rn_pause_resume=None, rn_airplane_mode=False):
     launcher = pinned(sdk / 'emulator/emulator', EMULATOR_SHA256)
     headless = pinned(sdk / 'emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless', HEADLESS_SHA256)
     name = 'TripPaintingMapTransportQA_' + uuid.uuid4().hex[:12]
@@ -197,7 +197,7 @@ def boot(root, sdk, *, probe_adb=False, fixture_apk=None, render_inputs=None, ra
                                                        reopening=rn_reopen, product_map=rn_product_map,
                                                        product_tab=rn_product_tab, source_bounds=rn_source_bounds, zoom=rn_zoom, multi_zoom=rn_multi_zoom, adjacent_tiles=rn_adjacent_tiles, row_tiles=rn_row_tiles, row_pan=rn_row_pan, small_pan=rn_small_pan,
                                                        midpoint_return=rn_midpoint_return, horizontal_small_pan=rn_horizontal_small_pan,
-                                                       observe_coarse_return=rn_observe_coarse_return)
+                                                       observe_coarse_return=rn_observe_coarse_return, airplane_mode=rn_airplane_mode)
             except (EOFError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
                 result['rnRecoveryError'] = str(error)
         if rn_candidate_removal and result['apkInstalled']:
@@ -255,6 +255,7 @@ if __name__ == '__main__':
     parser.add_argument('--rn-recovery', type=Path, nargs=4, metavar=('RELAY', 'JAVA', 'IDENTITY', 'CAPTURE'),
                         help='Verify product pack recovery in the separate React Native fixture')
     parser.add_argument('--rn-reopen', action='store_true', help='Reopen the recovered React Native pack with its server closed')
+    parser.add_argument('--rn-airplane-mode', action='store_true', help='Disable guest radios before reopening the two-row product tab')
     parser.add_argument('--rn-product-map', action='store_true', help='Display and switch the saved background in the product React Native map')
     parser.add_argument('--rn-product-tab', action='store_true', help='Use the real product map-tab route and buttons')
     parser.add_argument('--rn-source-bounds', action='store_true', help='Read the active renderer source bounds during product tab switches')
@@ -282,6 +283,8 @@ if __name__ == '__main__':
         parser.error('--rn-recovery requires its signed --fixture-apk and is separate from --render-fixture')
     if args.rn_reopen and not args.rn_recovery:
         parser.error('--rn-reopen requires --rn-recovery')
+    if args.rn_airplane_mode and not (args.rn_reopen and args.rn_product_tab and args.rn_source_bounds and args.rn_row_tiles):
+        parser.error('--rn-airplane-mode requires --rn-reopen --rn-product-tab --rn-source-bounds --rn-row-tiles')
     if (args.rn_product_map or args.rn_product_tab) and not args.rn_reopen:
         parser.error('React Native screen verification requires --rn-reopen')
     if args.rn_product_map and args.rn_product_tab:
@@ -336,7 +339,7 @@ if __name__ == '__main__':
             rn_product_map=args.rn_product_map, rn_product_tab=args.rn_product_tab, rn_source_bounds=args.rn_source_bounds,
             rn_zoom=args.rn_zoom, rn_multi_zoom=args.rn_multi_zoom, rn_adjacent_tiles=args.rn_adjacent_tiles, rn_row_tiles=args.rn_row_tiles, rn_row_pan=args.rn_row_pan, rn_small_pan=args.rn_small_pan,
             rn_midpoint_return=args.rn_midpoint_return, rn_horizontal_small_pan=args.rn_horizontal_small_pan,
-            rn_observe_coarse_return=args.rn_observe_coarse_return))
+            rn_observe_coarse_return=args.rn_observe_coarse_return, rn_airplane_mode=args.rn_airplane_mode))
         print(json.dumps(result, sort_keys=True))
         check = result['volumeCheck']
         passed = boot_completed(check)

@@ -90,6 +90,17 @@ and requires the same view identity and source bounds, unchanged SQLite content
 and request journal, and zero new transport calls. Replay with `--multi-zoom`
 together with `--product-tab --source-bounds --reopened-pid PID`.
 
+For the separate airplane-mode run, use `--rn-airplane-mode` together with
+`--rn-reopen --rn-product-tab --rn-source-bounds --rn-row-tiles` and the
+pinned row APK. The download, both MapLibre tile links and the request journal
+must pass before toggling radios. With the relay finished and the host HTTPS
+port closed, the owned guest enables airplane mode and disables Wi-Fi and
+mobile data. The runner records the settings, Wi-Fi service status and lack of
+a default network before launching the product map tab and after the map
+observations. The map phase still checks both tile colors, pack identity,
+unchanged journal and zero new requests. Use `--airplane-mode` with the
+corresponding product-tab flags to replay this evidence.
+
 To diagnose row-pack preparation with the existing APK, supply the pinned
 traced three-connection relay from the current `FixtureLoopbackRelay.java`
 build with `--rn-row-tiles`. The runner saves the app's PID-filtered transport

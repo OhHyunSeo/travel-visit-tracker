@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from rn_recovery import ADJACENT_TILES, ROW_TILES, OPERATION_DB, OPERATION_ID, RECOVERY_TILE, RECOVERY_TILES, fixture_tiles, rn_report, verify_recovery
+from rn_recovery import enable_guest_airplane_mode, guest_is_in_airplane_mode, verify_airplane_reopen
 from verify_device_capture import check_transport_logs
 
 
@@ -142,6 +143,45 @@ class ReactNativeRecoveryTest(unittest.TestCase):
                 sqlite_rows.side_effect = [[(1, metadata, PACK_ID)], [(1, mismatched)]]
                 with self.assertRaisesRegex(ValueError, 'MapLibre SQLite metadata or ID'):
                     verify_recovery(path, 39443, PID)
+
+
+class AirplaneModeEvidenceTest(unittest.TestCase):
+    disconnected = {'airplaneMode': '1', 'wifiSetting': '0', 'mobileDataSetting': '0',
+                    'wifiStatus': ['Wifi is disabled'], 'defaultNetwork': 'Active default network: none'}
+
+    def test_command_sequence_records_settings_before_and_after_toggling(self):
+        connected = {**self.disconnected, 'airplaneMode': '0', 'defaultNetwork': 'Active default network: 100'}
+        commands = []
+
+        def command(_limit, mode, *args):
+            self.assertEqual(mode, 'shell')
+            commands.append(args)
+            return b''
+
+        with tempfile.TemporaryDirectory() as temporary, patch('rn_recovery.read_guest_network',
+                side_effect=[connected, self.disconnected]):
+            path = Path(temporary)
+            enable_guest_airplane_mode(command, path)
+            self.assertEqual(json.loads((path / 'network-before-toggle.json').read_text()), connected)
+            self.assertEqual(json.loads((path / 'network-before-reopen.json').read_text()), self.disconnected)
+        self.assertEqual(commands, [('cmd', 'connectivity', 'airplane-mode', 'enable'),
+                                    ('svc', 'wifi', 'disable'), ('svc', 'data', 'disable')])
+
+    def test_both_replay_snapshots_require_airplane_mode_and_disconnected_radios(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            for stage in ('before-reopen', 'after-map'):
+                (path / f'network-{stage}.json').write_text(json.dumps(self.disconnected))
+            self.assertEqual(verify_airplane_reopen(path)['after-map'], self.disconnected)
+            for key, value in [('airplaneMode', '0'), ('wifiStatus', ['Wifi is enabled']),
+                               ('wifiSetting', '1'), ('mobileDataSetting', 'null'),
+                               ('defaultNetwork', 'Active default network: 100')]:
+                with self.subTest(key=key):
+                    changed = {**self.disconnected, key: value}
+                    self.assertFalse(guest_is_in_airplane_mode(changed))
+                    (path / 'network-after-map.json').write_text(json.dumps(changed))
+                    with self.assertRaisesRegex(ValueError, 'after-map'):
+                        verify_airplane_reopen(path)
 
 
 if __name__ == '__main__':
