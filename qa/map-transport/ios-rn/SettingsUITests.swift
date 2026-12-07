@@ -119,6 +119,19 @@ final class SettingsUITests: XCTestCase {
     app.terminate()
   }
 
+  func testLocation() throws {
+    let app = try launchTrial()
+    tap("오프라인 방문 시험", in: app)
+    XCTAssertTrue(app.staticTexts["저장된 시험 사진 표시됨"].waitForExistence(timeout: 15))
+    tap("시뮬레이터 위치 받기", in: app)
+    let received = app.staticTexts["제품 위치 수집 확인됨"]
+    let error = app.staticTexts["offline-visit-error"]
+    let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in received.exists || error.exists }, object: nil)
+    XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 30), .completed)
+    XCTAssertTrue(received.exists, error.exists ? error.label : "The real foreground collector did not report a candidate")
+    app.terminate()
+  }
+
   func testOffline() throws {
     let app = try launchTrial()
     XCTAssertTrue(app.staticTexts["배경 지도 저장이 완료됐습니다."].waitForExistence(timeout: 15))

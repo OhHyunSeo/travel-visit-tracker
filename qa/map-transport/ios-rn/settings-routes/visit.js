@@ -3,14 +3,46 @@ import { useRouter } from 'expo-router';
 import { Image, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { randomUUID } from 'expo-crypto';
+import { File, Paths } from 'expo-file-system';
+import { expo } from '../app.json';
 import { findRegion } from '../product-source/data/regions';
 import { advanceDwell } from '../product-source/domain/dwell';
 import { boundaryDistance } from '../product-source/domain/geometry';
 import { attachPhoto, resolvePhotoUri } from '../product-source/services/photos.native';
+import { startTracking, stopTracking } from '../product-source/services/tracking';
 import { getRepository } from '../product-source/storage/database';
 import { Button } from '../product-source/ui/Button';
 
 const regionId = 'gb:91817680B43621567480447';
+
+async function observeSimulatorLocation(repository) {
+  const started = Date.now();
+  let evidence;
+  await startTracking(false);
+  try {
+    while (!evidence && Date.now() - started < 20_000) {
+      const { candidate, diagnostics, visits } = await repository.snapshot(false);
+      if (candidate?.regionId === regionId && candidate.confirmedAt === null &&
+          diagnostics.collectorMode === 'foreground' && diagnostics.lastSampleAt >= started &&
+          Number.isFinite(diagnostics.accuracyM) && diagnostics.accuracyM <= 50 && visits.length === 1) {
+        evidence = { regionId, started, sampleAt: diagnostics.lastSampleAt,
+          candidateAt: candidate.startedAt, accuracyM: diagnostics.accuracyM };
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+  } finally {
+    await stopTracking();
+  }
+  if (!evidence) throw new Error('시험 위치가 수집기에 도착하지 않았습니다.');
+  const after = await repository.snapshot(false);
+  if (after.recording || after.candidate || after.diagnostics.collectorMode !== 'off') {
+    throw new Error('시험 위치 수집기가 중지되지 않았습니다.');
+  }
+  const file = new File(Paths.document, 'settings-location-observation.json');
+  file.create({ overwrite: true });
+  file.write(JSON.stringify(evidence));
+}
 
 async function replayVisit(repository) {
   const startedAt = Date.now() - 360_000;
@@ -57,6 +89,7 @@ export default function OfflineVisitTrial() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
+  const [locationObserved, setLocationObserved] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -95,6 +128,12 @@ export default function OfflineVisitTrial() {
       {photo && <Image source={{ uri: resolvePhotoUri(photo.uri) }} style={{ width: 96, height: 96 }}
         onLoad={() => setLoaded(true)} />}
       {loaded && <Text>저장된 시험 사진 표시됨</Text>}
+      {expo.extra?.settingsLocationTrial && photo && <Button title="시뮬레이터 위치 받기" disabled={busy || locationObserved}
+        onPress={() => void perform(async repository => {
+          await observeSimulatorLocation(repository);
+          setLocationObserved(true);
+        })} />}
+      {locationObserved && <Text>제품 위치 수집 확인됨</Text>}
       <Button secondary title="지도 설정으로 돌아가기" disabled={busy} onPress={() => router.back()} />
     </SafeAreaView>
   );

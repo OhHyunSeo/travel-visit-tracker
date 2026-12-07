@@ -89,6 +89,9 @@ def stage(name, sdk, settings_catalog=None, embedded=False):
         config['scheme'] = bundle
     if embedded:
         del info['NSLocalNetworkUsageDescription']
+    if embedded and sdk == 'iphonesimulator':
+        info['NSLocationWhenInUseUsageDescription'] = '전용 시뮬레이터에서 시험 위치를 받습니다.'
+        config['extra'] = {'settingsLocationTrial': True}
     (app / 'Info.plist').write_bytes(plistlib.dumps(info))
     (target / 'app.json').write_text(json.dumps({'expo': config}))
     deps = json.loads((PRODUCT / 'package.json').read_text())['dependencies']

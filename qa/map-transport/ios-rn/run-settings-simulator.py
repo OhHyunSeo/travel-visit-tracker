@@ -193,7 +193,8 @@ def visible_product_map(attachments, output):
     return pixels
 
 
-def verify_tests(test_run, output, device, resources, region, fixture=None, offline_visit=False, product_map=False):
+def verify_tests(test_run, output, device, resources, region, fixture=None,
+                 offline_visit=False, product_map=False, location_watch=False):
     mac_environment = ({
         'TP_SETTINGS_PORT': str(fixture.server_address[1]),
         'TP_SETTINGS_CERT': base64.b64encode((fixture.keys / 'fixture.der').read_bytes()).decode('ascii'),
@@ -234,6 +235,8 @@ def verify_tests(test_run, output, device, resources, region, fixture=None, offl
             if offline_visit and not online:
                 data['visitEvidence'] = inspect_visit(container, data['plan']['regionId'])
                 write_json(output / f'{name}-visit.json', data['visitEvidence'])
+            if name == 'location':
+                data['locationEvidence'] = json.loads((container / 'Documents/settings-location-observation.json').read_bytes())
             if fixture:
                 return data, fixture.snapshot(), fixture.server_address[1]
 
@@ -266,18 +269,38 @@ def verify_tests(test_run, output, device, resources, region, fixture=None, offl
             pass
 
         baseline_pid = downloaded.pop('pid')
+        phase_pids = {baseline_pid}
         if offline_visit:
             recorded, record_wire, record_port = phase('record')
             visit_evidence = recorded.pop('visitEvidence')
             record_pid = recorded.pop('pid')
             require(record_pid != baseline_pid and recorded == downloaded and record_wire == wire and record_port == port,
                     'saving the visit or photo changed the map pack or started map traffic')
+            phase_pids.add(record_pid)
+        if location_watch:
+            run('xcrun', 'simctl', 'privacy', device, 'grant', 'location', BUNDLE)
+            run('xcrun', 'simctl', 'location', device, 'start', '--speed=0.5', '--interval=2',
+                '38.2045,128.5918', '38.2045,128.5940')
+            try:
+                observed, observed_wire, observed_port = phase('location')
+            finally:
+                run('xcrun', 'simctl', 'location', device, 'clear')
+            location = observed.pop('locationEvidence')
+            require(location['regionId'] == observed['plan']['regionId'] and 0 <= location['accuracyM'] <= 50 and
+                    location['started'] <= location['candidateAt'] <= location['sampleAt'] <= location['started'] + 20_000,
+                    'the foreground collector did not save a fresh sample for the visited region')
+            require(observed.pop('visitEvidence') == visit_evidence and observed_wire == wire and observed_port == port,
+                    'receiving native location changed the visit, photo or map traffic')
+            observed_pid = observed.pop('pid')
+            require(observed_pid not in phase_pids and observed == downloaded, 'map pack changed during location collection')
+            phase_pids.add(observed_pid)
+            write_json(output / 'foreground-location.json', location)
 
         reopened, offline_wire, reopened_port = phase('offline')
         if offline_visit:
-            require(reopened['pid'] != record_pid and reopened.pop('visitEvidence') == visit_evidence,
+            require(reopened.pop('visitEvidence') == visit_evidence,
                     'the visit, queued entries or attached photo changed after restart')
-        require(reopened.pop('pid') != baseline_pid and downloaded == reopened and offline_wire == wire and
+        require(reopened.pop('pid') not in phase_pids and downloaded == reopened and offline_wire == wire and
                 reopened_port == port, 'storage changed after offline relaunch')
         run('xcrun', 'xcresulttool', 'export', 'attachments', '--path', str(output / 'offline.xcresult'),
             '--output-path', str(output / 'offline-attachments'))
@@ -293,6 +316,9 @@ def verify_tests(test_run, output, device, resources, region, fixture=None, offl
             result.update(offlineVisits=1, offlinePhotos=1, matchingPhotoAfterRestart=True, offlineNewMapRequests=0)
         if product_pixels:
             result['productMapPixels'] = product_pixels
+        if location_watch:
+            result['foregroundSimulatorLocation'] = {'accuracyM': location['accuracyM'],
+                                                      'delayMs': location['sampleAt'] - location['started']}
         write_json(output / 'summary.json', result)
     finally:
         if fixture and not stopped:
@@ -309,18 +335,23 @@ def main():
     parser.add_argument('--embedded', action='store_true', help='use the bundled server instead of opening a Mac server')
     parser.add_argument('--offline-visit', action='store_true', help='also save a synthetic visit and photo after the fixture stops')
     parser.add_argument('--product-map', action='store_true', help='verify the actual map and region detail routes')
+    parser.add_argument('--location-watch', action='store_true', help='verify real foreground collection of simulator locations')
     args = parser.parse_args()
     if args.offline_visit and not args.embedded:
         parser.error('the offline visit trial requires the bundled fixture')
     if args.product_map and not args.offline_visit:
         parser.error('the product map trial requires an isolated visit and photo')
+    if args.location_watch and not args.offline_visit:
+        parser.error('the location trial requires an isolated visit and photo')
     stage = args.stage.resolve()
     require(stage.parent == (HERE / '.build').resolve(), 'expected an isolated settings build')
     product = stage / 'DerivedData/Build/Products'
     [test_run] = product.glob('MapSettingsQA*.xctestrun')
     app = product / 'Debug-iphonesimulator/TripPainting.app'
-    require(plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier'] == BUNDLE,
-            'the target is not the settings test app')
+    info = plistlib.loads((app / 'Info.plist').read_bytes())
+    require(info['CFBundleIdentifier'] == BUNDLE, 'the target is not the settings test app')
+    require(not args.location_watch or 'NSLocationWhenInUseUsageDescription' in info,
+            'the build does not include the isolated location trial')
     require(args.embedded == (app / 'SettingsFixtureResources.json').is_file(), 'the build does not match the requested fixture mode')
     catalog = json.loads((stage / 'product-source/data/reviewed-background-map.json').read_bytes())
     resources = pack_resources(catalog)
@@ -338,7 +369,8 @@ def main():
                     Image.new('RGB', (32, 24), (24, 188, 91)).save(photo)
                     run('xcrun', 'simctl', 'addmedia', device, str(photo), timeout=60)
                 verify_tests(test_run, output, device, resources, args.region_name,
-                             offline_visit=args.offline_visit, product_map=args.product_map)
+                             offline_visit=args.offline_visit, product_map=args.product_map,
+                             location_watch=args.location_watch)
             else:
                 make_certificate(keys, 'fixture', 'DNS:' + HOST)
                 with Fixture(keys, resources) as fixture:
