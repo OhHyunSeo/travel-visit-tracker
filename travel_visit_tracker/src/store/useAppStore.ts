@@ -1,3 +1,4 @@
+import { UserFacingError, userMessage } from '../domain/userFacingError';
 import { create } from 'zustand';
 import * as Crypto from 'expo-crypto';
 import { AppState } from 'react-native';
@@ -10,6 +11,7 @@ import { RestoreClient } from '../services/restoreSync';
 import { stageRestoredFile, inspectRestoredFile } from '../services/restoreFile';
 import { restoreFetch } from '../services/restoreTransport';
 import { sessionOwner } from '../services/authClient';
+import { SavedLoginUnavailable, type StartupMode } from '../services/sessionManager';
 import { VisitBackupCoordinator } from '../services/visitBackup';
 import { VisitSyncClient } from '../services/visitSync';
 import { visitFetch } from '../services/visitTransport';
@@ -119,6 +121,7 @@ const restore = new RestoreCoordinator(
 );
 type State = AppSnapshot & {
   ready: boolean;
+  canOpenGuest: boolean;
   busy: boolean;
   error: string | null;
   backup: VisitBackupState;
@@ -132,13 +135,17 @@ type State = AppSnapshot & {
   restoreBusy: boolean;
   restoreMessage: string | null;
   restoreRecords(expected: BackupExpectation): Promise<void>;
-  initialize(): Promise<void>;
+  initialize(mode?: StartupMode): Promise<void>;
   refresh(): Promise<void>;
   clearError(): void;
   tracking(enabled: boolean, background?: boolean): Promise<void>;
   developmentVisit(regionId: string): Promise<void>;
-  addPhoto(visitId: string): Promise<void>;
-  deleteVisit(id: string): Promise<void>;
+  addPhoto(visitId: string, expectedOwnerId: string): Promise<void>;
+  deleteVisit(
+    id: string,
+    expectedOwnerId: string,
+    expectedPhotoIds: readonly string[],
+  ): Promise<void>;
   signIn(apiUrl: string, email: string, password: string, username?: string): Promise<void>;
   logout(): Promise<void>;
   checkAccount(): Promise<void>;
@@ -148,16 +155,25 @@ type State = AppSnapshot & {
   backupPhotos(expected: BackupExpectation): Promise<void>;
 };
 export const useAppStore = create<State>((set, get) => {
-  const action = async (operation: () => Promise<unknown>) => {
+  const action = async (
+    operation: () => Promise<unknown>,
+    fallback = '작업을 완료하지 못했습니다. 다시 시도해 주세요.',
+  ) => {
     if (get().busy) return;
     set({ busy: true, error: null });
     try {
-      await operation();
+      try {
+        await operation();
+      } catch (error) {
+        // A failed OS operation may already have stopped writes or cleared a candidate.
+        await get()
+          .refresh()
+          .catch(() => undefined);
+        throw error;
+      }
       await get().refresh();
     } catch (error) {
-      set({
-        error: error instanceof Error ? error.message : '작업에 실패했습니다. 다시 시도해 주세요.',
-      });
+      set({ error: userMessage(error, fallback) });
     } finally {
       set({ busy: false });
     }
@@ -165,6 +181,7 @@ export const useAppStore = create<State>((set, get) => {
   return {
     ...initial,
     ready: false,
+    canOpenGuest: false,
     busy: false,
     error: null,
     backup: initialBackup,
@@ -206,9 +223,11 @@ export const useAppStore = create<State>((set, get) => {
           : {}),
       });
     },
-    initialize: async () => {
+    initialize: async (mode = 'saved') => {
+      if (get().ready || get().busy || (mode === 'guest' && !get().canOpenGuest)) return;
+      set({ busy: true, canOpenGuest: false, error: null });
       try {
-        await useAuthStore.getState().initialize();
+        await useAuthStore.getState().initialize(mode);
         await get().refresh();
         await reconcileTracking();
         await get().refresh();
@@ -224,11 +243,19 @@ export const useAppStore = create<State>((set, get) => {
           .check()
           .catch(() => undefined);
       } catch (error) {
-        set({ error: error instanceof Error ? error.message : '저장소를 열 수 없습니다.' });
+        set({
+          canOpenGuest: error instanceof SavedLoginUnavailable,
+          error: userMessage(error, '저장된 기록을 열지 못했습니다. 다시 시도해 주세요.'),
+        });
+      } finally {
+        set({ busy: false });
       }
     },
     tracking: (enabled, background = false) =>
-      action(() => (enabled ? startTracking(background) : stopTracking())),
+      action(
+        () => (enabled ? startTracking(background) : stopTracking()),
+        '위치 수집 상태를 확인하지 못했습니다. 기록 설정을 확인해 주세요.',
+      ),
     signIn: (...args) => action(() => useAuthStore.getState().signIn(...args)),
     logout: () => action(() => useAuthStore.getState().logout()),
     checkAccount: () => action(() => useAuthStore.getState().check()),
@@ -237,7 +264,7 @@ export const useAppStore = create<State>((set, get) => {
       let changed = false;
       await action(async () => {
         if (!matchesBackupAccount(expected))
-          throw new Error('로그인 정보가 바뀌었습니다. 현재 계정을 다시 확인해 주세요.');
+          throw new UserFacingError('로그인 정보가 바뀌었습니다. 현재 계정을 다시 확인해 주세요.');
         const repository = await repositoryForOwner(expected.ownerId);
         await repository.setVisitBackupEnabled(enabled, () => matchesBackupAccount(expected));
         if (matchesBackupAccount(expected)) {
@@ -392,12 +419,24 @@ export const useAppStore = create<State>((set, get) => {
         if (!__DEV__) throw new Error('개발 빌드에서만 사용할 수 있습니다.');
         await (await getRepository()).developmentVisit(regionId, Crypto.randomUUID(), Date.now());
       }),
-    addPhoto: (visitId) => action(() => attachPhoto(visitId)),
-    deleteVisit: (id) =>
+    addPhoto: (visitId, expectedOwnerId) =>
+      action(
+        () => attachPhoto(visitId, expectedOwnerId),
+        '사진 첨부를 확인하지 못했습니다. 방문 내역과 기기 저장 공간을 확인해 주세요.',
+      ),
+    deleteVisit: (id, expectedOwnerId, expectedPhotoIds) =>
       action(async () => {
-        const uris = await (await getRepository()).deleteVisit(id, Crypto.randomUUID(), Date.now());
+        const repository = await getRepository();
+        if (repository.ownerId !== expectedOwnerId)
+          throw new UserFacingError('계정이 바뀌었습니다. 방문 기록을 다시 열어 주세요.');
+        const uris = await repository.deleteVisit(
+          id,
+          Crypto.randomUUID(),
+          Date.now(),
+          expectedPhotoIds,
+        );
         await get().refresh();
         await removePhotoFiles(uris);
-      }),
+      }, '방문과 사진의 삭제 결과를 확인하지 못했습니다. 방문 내역을 다시 확인해 주세요.'),
   };
 });

@@ -7,6 +7,7 @@ import { useAppStore, type BackupExpectation } from '../src/store/useAppStore';
 import { getRepository } from '../src/storage/database';
 import { sessionOwner } from '../src/services/authClient';
 import { Button } from '../src/ui/Button';
+import { nextVisitCheck } from '../src/ui/backupSummary';
 import { colors, styles } from '../src/ui/theme';
 
 export default function AccountScreen() {
@@ -35,6 +36,7 @@ export default function AccountScreen() {
   const input = { style: [styles.text, styles.card], placeholderTextColor: colors.muted };
   const accountOwner = auth.session ? sessionOwner(auth.session) : null;
   const backupVisible = accountOwner !== null && app.backupOwnerId === accountOwner;
+  const nextCheckAt = nextVisitCheck(app.backup);
   const toggleAutomaticBackup = () => {
     if (!auth.session || !backupVisible) return;
     const expected: BackupExpectation = {
@@ -62,7 +64,7 @@ export default function AccountScreen() {
     };
     Alert.alert(
       '사진을 이 계정으로 보낼까요?',
-      `${auth.session.user.email}\n${auth.session.apiUrl}\n\n이 계정의 방문 기록과 삭제 요청을 먼저 보낸 뒤, 앱에 보관된 JPEG·PNG 첨부본을 보냅니다. 한 번에 사진 최대 20개의 서버 저장을 확인하며, 파일당 최대 10MiB입니다. HEIC·WebP와 없거나 지원 범위를 넘는 파일은 대기에 남습니다.\n\n전송 중에는 앱 화면을 열어 두세요. 사진을 자동으로 전송하지는 않습니다. 서버에서 기록을 받으려면 기록 복원을 사용해 주세요. 전송이 끝나도 기기의 사진은 보관합니다.`,
+      `${auth.session.user.email}\n${auth.session.apiUrl}\n\n이 계정의 방문 기록과 삭제 요청을 먼저 보낸 뒤, 앱에 보관된 JPEG·PNG 첨부본을 보냅니다. 사진에 촬영 위치와 시각이 남아 있으면 함께 전송됩니다. 한 번에 사진 최대 20개의 서버 저장을 확인하며, 파일당 최대 10MiB입니다. HEIC·WebP와 없거나 지원 범위를 넘는 파일은 대기에 남습니다.\n\n전송 중에는 앱 화면을 열어 두세요. 사진을 자동으로 전송하지는 않습니다. 서버에서 기록을 받으려면 기록 복원을 사용해 주세요. 전송이 끝나도 기기의 사진은 보관합니다.`,
       [
         { text: '취소', style: 'cancel' },
         { text: '확인하고 전송', onPress: () => void app.backupPhotos(expected) },
@@ -180,19 +182,11 @@ export default function AccountScreen() {
                       : '서버 기록과 충돌해 자동 백업을 멈췄습니다. 기록을 확인한 뒤 방문 백업을 눌러 주세요.'}
                   </Text>
                 )}
-                {app.backup.autoEnabled &&
-                  !app.backup.pauseReason &&
-                  app.backup.nextAttemptAt !== null && (
-                    <Text style={styles.body}>
-                      다음 백업 확인:{' '}
-                      {new Date(
-                        Math.min(
-                          app.backup.nextAttemptAt,
-                          app.backup.connectionCheckAt ?? Infinity,
-                        ),
-                      ).toLocaleTimeString('ko-KR')}
-                    </Text>
-                  )}
+                {auth.session.token && nextCheckAt !== null && (
+                  <Text style={styles.body}>
+                    다음 백업 확인 · {new Date(nextCheckAt).toLocaleString('ko-KR')}
+                  </Text>
+                )}
                 <Button
                   title={app.backupBusy ? '백업 확인 중' : '방문 백업하기'}
                   disabled={

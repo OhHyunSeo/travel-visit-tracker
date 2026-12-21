@@ -7,6 +7,11 @@ const { randomUUID, randomBytes, createHash } = require('node:crypto');
 const jwt = require('jsonwebtoken');
 const sharp = require('sharp');
 const { createBackend } = require('../src/app');
+const snapshot = require('../scripts/storage-snapshot');
+const execFile = require('node:util').promisify(require('node:child_process').execFile);
+const https = require('node:https');
+const { startServer } = require('../server');
+const { readConfig } = require('../src/config');
 
 let directory,
   backend,
@@ -325,6 +330,240 @@ it('retains metadata, byte hashes and replay receipts after server database clos
     photo_sync_operations: 1,
   });
   assert.equal((await backend.db.get('PRAGMA user_version')).user_version, 3);
+});
+
+it('restores a stopped server to fresh storage with photos, owners, receipts and deletions intact', async () => {
+  const value = metadata();
+  const saved = await (await upload(value)).json();
+  const hidden = await (await upload(metadata({ visitId: otherParent.entityId }))).json();
+  assert.equal((await removeVisit(otherParent.entityId)).status, 200);
+  const legacy = new FormData();
+  legacy.set('region_id', 'gb:legacy');
+  legacy.set('file', new Blob([jpeg], { type: 'image/jpeg' }), 'legacy.jpg');
+  const legacyResponse = await request('/api/photos', { method: 'POST', body: legacy });
+  assert.equal(legacyResponse.status, 200);
+  const before = await files();
+  const visits = await (await request('/api/visits')).json();
+  const photos = await (await request('/api/visit-photos')).json();
+  const countsBefore = await counts();
+  await stop();
+  const original = { ...config };
+  const backupDir = path.join(directory, 'backup');
+  const target = path.join(directory, 'restored');
+  const unregistered = path.join(config.uploadsDir, 'unregistered.jpg');
+  await fs.writeFile(unregistered, jpeg);
+  const manifest = await snapshot.backup(config, backupDir);
+  assert.equal(manifest.photos, 3);
+  assert.deepEqual(await snapshot.verify(backupDir), manifest);
+  assert.deepEqual(await snapshot.restore(backupDir, target), manifest);
+  assert.deepEqual(await fs.readFile(unregistered), jpeg);
+  assert.deepEqual(await files(snapshot.storage(target).uploadsDir), before);
+  config = { ...config, ...snapshot.storage(target) };
+  await start();
+  assert.deepEqual(await (await request('/api/visits')).json(), visits);
+  assert.deepEqual(await (await request('/api/visit-photos')).json(), photos);
+  assert.deepEqual(Buffer.from(await (await request(saved.photo.originalPath)).arrayBuffer()), png);
+  for (const route of [saved.photo.originalPath, saved.photo.thumbnailPath]) {
+    assert.equal((await request(route, { token: tokens[1] })).status, 404);
+    assert.equal((await request(route)).status, 200);
+  }
+  assert.equal((await request(hidden.photo.originalPath)).status, 404);
+  assert.deepEqual(await (await upload(value)).json(), saved);
+  assert.deepEqual(await counts(), countsBefore);
+  assert.equal((await removeVisit(parent.entityId)).status, 200);
+  await stop();
+  assert.deepEqual(await snapshot.verify(backupDir), manifest);
+  config = original;
+  await start();
+  assert.deepEqual(await (await request('/api/visits')).json(), visits);
+});
+
+it('refuses an occupied destination, nested copy, unfinished SQLite write or damaged backup', async () => {
+  const saved = await (await upload(metadata())).json();
+  const row = await backend.db.get(
+    'SELECT filename,thumbnail_filename FROM visit_photos WHERE id=?',
+    [saved.photo.id],
+  );
+  await stop();
+  const backupDir = path.join(directory, 'backup');
+  const target = path.join(directory, 'restored');
+  const sidecar = config.dbPath + '-wal';
+  await fs.writeFile(sidecar, 'synthetic pending data');
+  await assert.rejects(snapshot.backup(config, backupDir), /sidecar/);
+  await fs.unlink(sidecar);
+  await assert.rejects(
+    snapshot.backup(config, path.join(config.uploadsDir, 'nested')),
+    /inside source/,
+  );
+  const manifest = await snapshot.backup(config, backupDir);
+  await assert.rejects(snapshot.backup(config, backupDir), { code: 'EEXIST' });
+  await assert.rejects(snapshot.restore(backupDir, directory), { code: 'EEXIST' });
+  await assert.rejects(
+    snapshot.restore(backupDir, path.join(backupDir, 'nested')),
+    /inside source/,
+  );
+  assert.deepEqual(await snapshot.verify(backupDir), manifest);
+  const copy = snapshot.storage(backupDir);
+  const thumbnail = path.join(copy.uploadsDir, 'thumbnails', row.thumbnail_filename);
+  await fs.writeFile(thumbnail, 'synthetic corruption');
+  await assert.rejects(snapshot.restore(backupDir, target), /verification failed/);
+  await fs.writeFile(path.join(copy.uploadsDir, row.filename), otherPng);
+  await assert.rejects(snapshot.restore(backupDir, target), /differs from/);
+  await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readFile(path.join(config.uploadsDir, row.filename)), png);
+});
+
+it('does not mark a missing or linked attachment as a complete backup', async () => {
+  await upload(metadata());
+  const { filename } = await backend.db.get('SELECT filename FROM visit_photos');
+  await stop();
+  const file = path.join(config.uploadsDir, filename);
+  await fs.rename(file, file + '.original');
+  const incomplete = path.join(directory, 'incomplete');
+  await assert.rejects(snapshot.backup(config, incomplete), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(snapshot.storage(incomplete).dbPath), { code: 'ENOENT' });
+  await assert.rejects(snapshot.verify(incomplete), { code: 'ENOENT' });
+  await fs.symlink(file + '.original', file);
+  const linked = path.join(directory, 'linked');
+  await assert.rejects(snapshot.backup(config, linked), /regular file/);
+  await assert.rejects(snapshot.verify(linked), { code: 'ENOENT' });
+});
+
+it('runs the backup, verify and restore commands with explicit paths and no default data', async () => {
+  await stop();
+  const tool = path.join(__dirname, '../scripts/storage-snapshot.js');
+  const run = (...args) => execFile(process.execPath, [tool, ...args], { cwd: directory });
+  const copy = path.join(directory, 'copy with space');
+  const target = path.join(directory, 'new server');
+  await assert.rejects(run('backup'), /Usage/);
+  await run('backup', config.dbPath, config.uploadsDir, copy);
+  assert.match((await run('verify', copy)).stdout, /Registered photos: 0/);
+  await run('restore', copy, target);
+  assert.deepEqual(
+    await fs.readFile(snapshot.storage(target).dbPath),
+    await fs.readFile(config.dbPath),
+  );
+  await fs.writeFile(snapshot.storage(copy).dbPath, 'broken');
+  await assert.rejects(run('verify', copy));
+  await fs.writeFile(path.join(copy, 'trip-painting.snapshot.json'), 'private-synthetic-content');
+  await assert.rejects(run('verify', copy), (error) => {
+    assert.match(error.stderr, /manifest is not valid JSON/);
+    assert.doesNotMatch(error.stderr, /private-synthetic-content|copy with space/);
+    return true;
+  });
+});
+
+it('keeps the loopback HTTP server available without TLS and reports a port conflict', async () => {
+  await stop();
+  const options = { ...config, host: '127.0.0.1', port: 0 };
+  backend = await startServer(options);
+  server = backend.server;
+  const port = server.address().port;
+  base = `http://127.0.0.1:${port}`;
+  await assert.rejects(startServer({ ...options, port, dbPath: ':memory:' }), {
+    code: 'EADDRINUSE',
+  });
+  assert.equal((await request('/health', { token: null })).status, 200);
+  assert.equal((await request('/api/visits')).status, 200);
+});
+
+it('serves restored photos over HTTPS with certificate validation and owner checks', async () => {
+  const { photo } = await (await upload(metadata())).json();
+  await stop();
+  const copy = path.join(directory, 'backup');
+  const target = path.join(directory, 'restored');
+  await snapshot.backup(config, copy);
+  await snapshot.restore(copy, target);
+  const { dbPath, uploadsDir } = snapshot.storage(target);
+  const cert = path.join(directory, 'test.pem');
+  const key = path.join(directory, 'test.key');
+  const cnf = path.join(directory, 'openssl.cnf');
+  await fs.writeFile(
+    cnf,
+    '[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=127.0.0.1\n[ext]\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n',
+  );
+  await execFile(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-config',
+      cnf,
+      '-keyout',
+      key,
+      '-out',
+      cert,
+    ],
+    { timeout: 15000 },
+  );
+  const options = readConfig({
+    PORT: '0',
+    DB_PATH: dbPath,
+    UPLOADS_DIR: uploadsDir,
+    JWT_SECRET: config.jwtSecret,
+    TLS_CERT_PATH: cert,
+    TLS_KEY_PATH: key,
+  });
+  backend = await startServer({ ...options, logging: false });
+  server = backend.server;
+  const ca = await fs.readFile(cert);
+  const read = (route, token, trust) =>
+    new Promise((resolve, reject) => {
+      const req = https.get(
+        {
+          host: '127.0.0.1',
+          port: server.address().port,
+          path: route,
+          agent: false,
+          ca: trust,
+          rejectUnauthorized: true,
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        },
+        (response) => {
+          const chunks = [];
+          const authorized = response.socket.authorized;
+          response.on('data', (chunk) => chunks.push(chunk));
+          response.on('error', reject);
+          response.on('end', () =>
+            resolve({ authorized, status: response.statusCode, bytes: Buffer.concat(chunks) }),
+          );
+        },
+      );
+      req.setTimeout(5000, () => req.destroy(new Error('HTTPS timeout')));
+      req.on('error', reject);
+    });
+  await assert.rejects(read('/health'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' });
+  const original = await read(photo.originalPath, tokens[0], ca);
+  assert.equal(original.authorized, true);
+  assert.equal(original.status, 200);
+  assert.deepEqual(original.bytes, png);
+  assert.equal((await read(photo.thumbnailPath, tokens[0], ca)).status, 200);
+  assert.equal((await read(photo.originalPath, tokens[1], ca)).status, 404);
+  assert.equal((await read(photo.originalPath, null, ca)).status, 401);
+});
+
+it('rejects partial or invalid HTTPS configuration before touching storage', async () => {
+  const dbPath = path.join(directory, 'untouched.sqlite');
+  const file = path.join(directory, 'invalid.pem');
+  await fs.writeFile(file, 'not a certificate');
+  const env = {
+    PORT: '0',
+    DB_PATH: dbPath,
+    UPLOADS_DIR: config.uploadsDir,
+    JWT_SECRET: config.jwtSecret,
+  };
+  assert.equal(readConfig(env).tls, null);
+  for (const field of ['TLS_KEY_PATH', 'TLS_CERT_PATH'])
+    assert.throws(() => readConfig({ ...env, [field]: file }), /TLS_CERT_PATH/);
+  await assert.rejects(
+    startServer(readConfig({ ...env, TLS_KEY_PATH: file, TLS_CERT_PATH: file })),
+  );
+  await assert.rejects(fs.stat(dbPath), { code: 'ENOENT' });
 });
 
 it('records a fresh operation for identical photo content without creating new files or revisions', async () => {

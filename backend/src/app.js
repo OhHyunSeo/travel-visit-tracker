@@ -25,7 +25,9 @@ async function createBackend(config) {
   const db = await openDatabase(dbPath);
   const app = express();
   app.disable('x-powered-by');
-  if (config.logging) app.use(morgan('combined'));
+  // URLs can contain photo IDs and query values. Keep client metadata out of access logs.
+  if (config.logging)
+    app.use(morgan(':method :status :response-time ms', { stream: config.logStream }));
   app.use(compression());
   const allowed = new Set(config.corsOrigins || []);
   app.use(

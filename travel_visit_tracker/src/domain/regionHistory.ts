@@ -8,6 +8,15 @@ export type RegionHistory = {
   lastVisitedAt: number;
 };
 
+export function historyForRegion(
+  regionId: string,
+  visits: Visit[],
+  photos: Photo[],
+): RegionHistory | undefined {
+  const localVisits = visits.filter((visit) => visit.regionId === regionId);
+  return localVisits.length ? groupRegionHistory(localVisits, photos)[0] : undefined;
+}
+
 export function groupRegionHistory(visits: Visit[], photos: Photo[]): RegionHistory[] {
   const groups = new Map<string, RegionHistory>();
   const visitRegions = new Map<string, string>();

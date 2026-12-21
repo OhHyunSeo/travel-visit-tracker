@@ -78,6 +78,10 @@ bash scripts/setup-cloud.sh
 bash scripts/verify-cloud.sh
 ```
 
+이전 번들을 보관하려면 검사 전에 `VERIFY_EXPORT_DIR`에 아직 없는 폴더의 절대 경로를 지정하세요. 지정하지 않으면 기존처럼 `travel_visit_tracker/dist`를 씁니다.
+
+마지막 단계에서 [번들 검사](../scripts/check-release-bundles.mjs)가 iOS와 Android의 Hermes 파일을 읽습니다. 앱의 기록·사진·설정 문구가 있는지, 개발용 방문 입력이나 시험 앱 표시가 남았는지 확인합니다. 문구가 바뀌면 해당 화면과 검사 기준을 같이 검토하세요. 실제 사진 연결, 통신 대상과 배포 서명은 기기에서 따로 확인합니다.
+
 PR diff와 자동 검사 결과를 확인하고, GPS·권한·네이티브 변경이 있으면 PC에 연결한 휴대폰에서 검증합니다. 이후 GitHub PR 화면에서 **base: master**와 변경 범위를 확인해 merge합니다. 모바일에서도 GitHub의 PR을 검토·병합할 수 있습니다.
 
 ### PR을 master에 반영한 후 PC에서 이어갈 때

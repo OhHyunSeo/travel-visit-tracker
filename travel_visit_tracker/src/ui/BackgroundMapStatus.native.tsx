@@ -97,6 +97,12 @@ export function backgroundMapStatusMessage(status: MapStatus): string {
 
 const checkTimeoutMs = 10_000;
 
+// Repeated polling returns fresh objects even when the SDK has persisted nothing new.
+export function downloadProgressKey(status: MapStatus) {
+  if (status.kind !== 'incomplete' || !status.downloading || status.storageFull) return null;
+  return JSON.stringify([status.packId, status.completedResourceCount, status.completedTileCount]);
+}
+
 export function checkBackgroundMapStatus(update: (status: MapStatus) => void, showChecking = true) {
   let accepting = true;
   const stop = () => {
@@ -114,6 +120,23 @@ export function checkBackgroundMapStatus(update: (status: MapStatus) => void, sh
   return stop;
 }
 
+function DownloadNotice({ active, notice }: { active: boolean; notice: string | null }) {
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setTimeout(() => setDelayed(true), 30_000);
+    return () => clearTimeout(timer);
+  }, [active]);
+  if (!delayed && !notice) return null;
+  return (
+    <Text style={styles.body} accessibilityLiveRegion="polite" testID={delayed ? 'map-download-delayed' : undefined}>
+      {delayed
+        ? '30초 동안 새로 저장된 지도 자료가 없습니다. 연결과 저장 공간을 확인해 주세요. 계속 진행되지 않으면 다운로드를 중지한 뒤 다시 시작할 수 있습니다.'
+        : notice}
+    </Text>
+  );
+}
+
 export function BackgroundMapStatus() {
   const [status, setStatus] = useState<MapStatus>({ kind: 'checking' });
   const [working, setWorking] = useState<PackAction['kind'] | null>(null);
@@ -125,6 +148,9 @@ export function BackgroundMapStatus() {
   const unboundOperationId = candidate?.unboundOperationId;
   const previous = 'retired' in status ? status.retired : undefined;
   const download = candidate ?? status;
+  const progressKey = working === null && canStopInstalledBackgroundMapPack()
+    ? downloadProgressKey(download)
+    : null;
   const preview = 'planPreview' in download ? download.planPreview : undefined;
   const refresh = useCallback((showChecking = true) => {
     stopCheck.current?.();
@@ -182,8 +208,6 @@ export function BackgroundMapStatus() {
           setNotice(kind === 'reviewed-region' || kind === 'reviewed-update'
             ? '지도 저장 범위를 선택했습니다. 이어서 지도 팩을 준비할 수 있습니다.'
             : '지도 팩을 준비했습니다. 지도 다운로드는 아직 시작되지 않았습니다.');
-        } else if (result.kind === 'started') {
-          setNotice('배경 지도 다운로드를 시작했습니다.');
         } else if (result.kind === 'storage-full') {
           setNotice('지도 다운로드를 시작할 저장 공간이 부족합니다. 공간을 확보한 뒤 다시 시도해 주세요.');
         } else if (result.kind === 'stopped') {
@@ -269,11 +293,11 @@ export function BackgroundMapStatus() {
           </Text>
         </View>
       )}
-      {notice && !(download.kind === 'incomplete' && download.storageFull) && (
-        <Text style={styles.body} accessibilityLiveRegion="polite">
-          {notice}
-        </Text>
-      )}
+      <DownloadNotice
+        key={progressKey ?? 'idle'}
+        active={progressKey !== null}
+        notice={download.kind === 'incomplete' && download.storageFull ? null : notice}
+      />
       {preview && (
         <View>
           <Text style={styles.body}>

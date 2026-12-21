@@ -3,6 +3,7 @@ import { attachPhoto, removePhotoFiles, resolvePhotoUri } from '../src/services/
 
 const mocks = vi.hoisted(() => ({
   paths: { document: 'file:///container-one/Documents' },
+  ownerId: 'guest',
   pick: vi.fn(),
   add: vi.fn(),
   copy: vi.fn(),
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: mocks.pick }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'photo-id' }));
 vi.mock('../src/storage/database', () => ({
-  getRepository: async () => ({ addPhoto: mocks.add }),
+  getRepository: async () => ({ ownerId: mocks.ownerId, addPhoto: mocks.add }),
 }));
 vi.mock('expo-file-system', () => {
   class File {
@@ -42,6 +43,7 @@ vi.mock('expo-file-system', () => {
 });
 
 beforeEach(() => {
+  mocks.ownerId = 'guest';
   vi.clearAllMocks();
   mocks.existing.clear();
   mocks.copy.mockReset();
@@ -53,6 +55,20 @@ beforeEach(() => {
   mocks.add.mockResolvedValue(undefined);
 });
 describe('durable photo paths', () => {
+  it('rejects a stale region screen before opening the picker', async () => {
+    mocks.ownerId = 'account:B';
+    await expect(attachPhoto('shared-visit', 'account:A')).rejects.toThrow('계정');
+    expect(mocks.pick).not.toHaveBeenCalled();
+  });
+  it('does not attach to a different account after the native picker returns', async () => {
+    mocks.pick.mockImplementationOnce(async () => {
+      mocks.ownerId = 'account:B';
+      return { canceled: false, assets: [{ uri: 'file:///picker/tmp.jpg' }] };
+    });
+    await expect(attachPhoto('shared-visit', 'guest')).rejects.toThrow('계정');
+    expect(mocks.copy).not.toHaveBeenCalled();
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
   it('resolves a saved photo using the current iOS container after relocation', async () => {
     await attachPhoto('visit');
     const saved = mocks.add.mock.calls[0][0];
@@ -74,6 +90,23 @@ describe('durable photo paths', () => {
     expect(mocks.copy).not.toHaveBeenCalled();
     expect(mocks.add).not.toHaveBeenCalled();
   });
+  it('deletes only direct app attachments and keeps picker originals and unrelated files', async () => {
+    const base = mocks.paths.document;
+    const keep = [
+      'file:///picker/original.jpg',
+      'content://media/external/images/12',
+      `${base}/other/visit-photos/original.jpg`,
+      `${base}/visit-photos/nested/other.jpg`,
+      `${base}/visit-photos/../other.jpg`,
+      `${base}/visit-photos/%2e%2e%2fother.jpg`,
+      `${base}/visit-photos/store.db`,
+    ];
+    const restored = `${base}/visit-photos/restored-1.png`;
+    for (const uri of [...keep, restored]) mocks.existing.add(uri);
+    await removePhotoFiles([...keep, 'visit-photos/../other.jpg', restored]);
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(restored);
+    expect([...mocks.existing]).toEqual(keep);
+  });
   it('removes the copied file when database linking fails', async () => {
     mocks.add.mockRejectedValue(new Error('database unavailable'));
     await expect(attachPhoto('visit')).rejects.toThrow('database unavailable');
@@ -90,8 +123,7 @@ describe('durable photo paths', () => {
         }),
     );
     const attaching = attachPhoto('visit');
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(mocks.copy).toHaveBeenCalledTimes(1));
     expect(mocks.add).not.toHaveBeenCalled();
     expect(mocks.remove).not.toHaveBeenCalled();
     finish();

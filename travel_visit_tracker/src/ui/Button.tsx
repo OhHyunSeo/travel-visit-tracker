@@ -5,16 +5,19 @@ export function Button({
   onPress,
   secondary = false,
   disabled = false,
+  expanded,
 }: {
   title: string;
   onPress(): void;
   secondary?: boolean;
   disabled?: boolean;
+  expanded?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ disabled }}
+      aria-expanded={expanded}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [

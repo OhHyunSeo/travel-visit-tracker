@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     request: vi.fn(),
   },
   saveObservations: vi.fn(),
+  defineTask: vi.fn(),
   location: {
     Accuracy: { High: 4 },
     ActivityType: { Other: 1 },
@@ -31,7 +32,12 @@ vi.mock('react-native', () => ({
   PermissionsAndroid: mocks.notifications,
 }));
 vi.mock('expo-location', () => mocks.location);
-vi.mock('../src/services/locationTask', () => ({ LOCATION_TASK: 'test-location' }));
+vi.mock('expo-task-manager', () => ({ defineTask: mocks.defineTask }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
+vi.mock('../src/data/regions', () => ({
+  findRegion: () => ({ id: 'A', feature: { geometry: {} } }),
+}));
+vi.mock('../src/domain/geometry', () => ({ boundaryDistance: () => 100 }));
 vi.mock('../src/services/observations', () => ({ saveObservations: mocks.saveObservations }));
 let repository: Repository;
 vi.mock('../src/storage/database', () => ({ getRepository: async () => repository }));
@@ -92,6 +98,19 @@ async function seedCandidate(lastObservedAt = Date.now()) {
   return candidate;
 }
 describe('recording health while the app stays open', () => {
+  it('explains the first visit without requesting permissions on startup', async () => {
+    await tracking.reconcileTracking();
+    expect(await repository.snapshot(false)).toMatchObject({
+      status: 'off',
+      recording: false,
+      message: '기록을 켜고 한 지역에 5분간 머물러 보세요.',
+    });
+    expect(mocks.location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.location.requestBackgroundPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.location.watchPositionAsync).not.toHaveBeenCalled();
+    expect(mocks.location.startLocationUpdatesAsync).not.toHaveBeenCalled();
+  });
+
   it('does not query or request permissions when recording is off', async () => {
     await tracking.checkTrackingHealth();
     expect(mocks.location.getForegroundPermissionsAsync).not.toHaveBeenCalled();
@@ -139,6 +158,45 @@ describe('recording health while the app stays open', () => {
     expect(mocks.location.stopLocationUpdatesAsync).toHaveBeenCalledOnce();
     expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
   });
+  it.each(['service', 'permission'] as const)(
+    'remembers why a background recording stopped on return (%s) until an explicit restart',
+    async (reason) => {
+      await tracking.startTracking(true);
+      await seedCandidate();
+      if (reason === 'service') mocks.location.hasServicesEnabledAsync.mockResolvedValue(false);
+      else mocks.location.getForegroundPermissionsAsync.mockResolvedValue({ status: 'denied' });
+      await tracking.onAppStateChange('active');
+      const stopped = await repository.snapshot(false);
+      expect(stopped).toMatchObject({
+        recording: false,
+        recordingMode: 'background',
+        status: 'uncertain',
+        candidate: null,
+        diagnostics: { collectorMode: 'off', lastResetReason: stopped.message },
+      });
+      expect(stopped.message).toContain(reason === 'service' ? '위치 서비스' : '위치 권한');
+      mocks.location.hasServicesEnabledAsync.mockResolvedValue(true);
+      mocks.location.getForegroundPermissionsAsync.mockResolvedValue({ status: 'granted' });
+      await tracking.onAppStateChange('active');
+      expect(await repository.snapshot(false)).toEqual(stopped);
+      expect(mocks.location.startLocationUpdatesAsync).toHaveBeenCalledOnce();
+      await tracking.startTracking(false);
+      expect(await repository.snapshot(false)).toMatchObject({
+        recording: true,
+        recordingMode: 'foreground',
+        candidate: null,
+        status: 'waiting',
+      });
+    },
+  );
+  it('does not reuse a foreground hold when starting a new watcher after a cold launch', async () => {
+    await repository.setRecording(true);
+    await repository.setCollectorMode('foreground');
+    await seedCandidate();
+    await tracking.reconcileTracking();
+    expect((await repository.snapshot(false)).candidate).toBeNull();
+    expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+  });
   it('expires an unobserved candidate even without another location callback', async () => {
     await tracking.startTracking(false);
     await seedCandidate(Date.now() - 121000);
@@ -180,6 +238,227 @@ describe('recording health while the app stays open', () => {
     expect(state.message).toBe('체류 확인 중');
   });
 });
+describe('background task delivery across recording sessions', () => {
+  const start = 1_800_000_000_000;
+  let now: number;
+  beforeEach(async () => {
+    now = start;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const observations = await vi.importActual<typeof import('../src/services/observations')>(
+      '../src/services/observations',
+    );
+    mocks.saveObservations.mockImplementation(observations.saveObservations);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  function deliver(...timestamps: number[]) {
+    const locations = timestamps.map((timestamp) => ({
+      coords: { latitude: 37, longitude: 127, accuracy: 10 },
+      timestamp,
+    }));
+    return mocks.defineTask.mock.calls[0][1]({ data: { locations } });
+  }
+  it.each([true, false])(
+    'only continues a four-minute hold if the native service survived (%s)',
+    async (running) => {
+      await tracking.startTracking(true);
+      for (let i = 0; i <= 4; i++) {
+        now = start + i * 60000;
+        await deliver(now);
+      }
+      expect((await repository.snapshot(false)).candidate?.startedAt).toBe(start);
+      mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(running);
+      now += 60000;
+      await tracking.onAppStateChange('active');
+      await deliver(now);
+      const result = await repository.snapshot(false);
+      expect(result.visits).toHaveLength(running ? 1 : 0);
+      expect(result.pending).toBe(running ? 1 : 0);
+      expect(result.candidate?.startedAt).toBe(running ? start : now);
+    },
+  );
+  it.each([true, false])(
+    'checks the active background task before crediting a late fifth minute (running: %s)',
+    async (running) => {
+      await tracking.startTracking(true);
+      for (let i = 0; i <= 4; i++) {
+        now = start + i * 60000;
+        await deliver(now);
+      }
+      mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(running);
+      await tracking.checkTrackingHealth();
+      now += 60000;
+      await deliver(now);
+      const state = await repository.snapshot(false);
+      expect(state.visits).toHaveLength(running ? 1 : 0);
+      expect(state.pending).toBe(running ? 1 : 0);
+      expect(state.recording).toBe(running);
+      if (!running) {
+        expect(state.candidate).toBeNull();
+        expect(state.status).toBe('uncertain');
+        expect(state.message).toContain('화면 잠금');
+        expect(state.diagnostics.collectorMode).toBe('off');
+        await tracking.onAppStateChange('active');
+        expect(mocks.location.startLocationUpdatesAsync).toHaveBeenCalledOnce();
+      }
+    },
+  );
+  it('does not treat a failed registration check as a confirmed stop', async () => {
+    await tracking.startTracking(true);
+    await deliver(now);
+    const before = await repository.snapshot(false);
+    mocks.location.hasStartedLocationUpdatesAsync.mockRejectedValueOnce(new Error('unavailable'));
+    await expect(tracking.checkTrackingHealth()).rejects.toThrow('unavailable');
+    expect(await repository.snapshot(false)).toEqual(before);
+    expect(mocks.location.stopLocationUpdatesAsync).not.toHaveBeenCalled();
+  });
+  it('blocks queued samples before native shutdown even if the OS rejects stopping', async () => {
+    await tracking.startTracking(true);
+    await deliver(now);
+    const stored = await repository.snapshot(false);
+    expect(stored.candidate).not.toBeNull();
+    mocks.location.hasServicesEnabledAsync.mockResolvedValue(false);
+    mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(true);
+    let recordingAtStop: boolean | undefined;
+    mocks.location.stopLocationUpdatesAsync.mockImplementationOnce(async () => {
+      recordingAtStop = (await repository.snapshot(false)).recording;
+      await deliver(++now);
+      throw Error('native shutdown refused');
+    });
+    await tracking.checkTrackingHealth();
+    await deliver(++now);
+    const stopped = await repository.snapshot(false);
+    expect(recordingAtStop).toBe(false);
+    expect(stopped.recording).toBe(false);
+    expect(stopped.status).toBe('stop-pending');
+    expect(stopped.candidate).toBeNull();
+    expect(stopped.message).toContain('종료');
+    expect(stopped.diagnostics.lastSampleAt).toBe(stored.diagnostics.lastSampleAt);
+    await tracking.onAppStateChange('active');
+    expect(mocks.location.stopLocationUpdatesAsync).toHaveBeenCalledTimes(2);
+    expect((await repository.snapshot(false)).diagnostics.collectorMode).toBe('off');
+    expect((await repository.snapshot(false)).status).toBe('off');
+  });
+  it('keeps a saved visit and its attached photo queued across service loss and restart', async () => {
+    await tracking.startTracking(true);
+    for (let i = 0; i <= 5; i++) {
+      now = start + i * 60000;
+      await deliver(now);
+    }
+    const [visit] = (await repository.snapshot(false)).visits;
+    await repository.addPhoto({
+      id: 'local-photo',
+      visitId: visit.id,
+      uri: 'visit-photos/local-photo.png',
+      createdAt: now,
+    });
+    const before = await repository.snapshot(false);
+    expect(before.pending).toBe(2);
+    mocks.location.hasServicesEnabledAsync.mockResolvedValueOnce(false);
+    await tracking.checkTrackingHealth();
+    await deliver(++now);
+    await tracking.startTracking(true);
+    await deliver(start + 299000);
+    expect(await repository.snapshot(false)).toMatchObject({
+      candidate: null,
+      visits: before.visits,
+      photos: before.photos,
+      pending: 2,
+    });
+  });
+  it('closes the background gate during permission fallback even if shutdown fails twice', async () => {
+    await tracking.startTracking(true);
+    await deliver(now);
+    mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(true);
+    mocks.location.getBackgroundPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.location.stopLocationUpdatesAsync.mockRejectedValue(Error('native stop refused'));
+    await tracking.checkTrackingHealth();
+    await deliver(++now);
+    expect(await repository.snapshot(false)).toMatchObject({
+      candidate: null,
+      recording: false,
+      status: 'stop-pending',
+    });
+    expect(mocks.location.watchPositionAsync).not.toHaveBeenCalled();
+    mocks.location.stopLocationUpdatesAsync.mockResolvedValue(undefined);
+    await tracking.stopTracking();
+    expect(await repository.snapshot(false)).toMatchObject({ recording: false, status: 'off' });
+  });
+  it('counts five minutes from the first in-session fix, including a batch during startup', async () => {
+    mocks.location.startLocationUpdatesAsync.mockImplementationOnce(async () => {
+      now += 500;
+      await deliver(start, start - 31_032, start - 1);
+    });
+    await tracking.startTracking(true);
+    const first = await repository.snapshot(false);
+    expect(first.candidate?.startedAt).toBe(start);
+    expect(first.status).toBe('candidate');
+    for (const delta of [60_000, 120_000, 180_000, 240_000, 269_233, 299_999]) {
+      now = start + delta;
+      await deliver(now);
+    }
+    expect((await repository.snapshot(false)).pending).toBe(0);
+    now = start + 300_000;
+    await deliver(now, now);
+    const result = await repository.snapshot(false);
+    expect(result.visits).toMatchObject([{ startedAt: start, confirmedAt: now }]);
+    expect(result.pending).toBe(1);
+  });
+  it('preserves delayed fixes from an ongoing service but excludes the last run after restart', async () => {
+    await tracking.startTracking(true);
+    mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(true);
+    now += 15_000;
+    await tracking.reconcileTracking();
+    await deliver(start + 100);
+    expect((await repository.snapshot(false)).candidate?.startedAt).toBe(start + 100);
+    await tracking.stopTracking();
+    mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(false);
+    now += 10_000;
+    await tracking.startTracking(true);
+    const before = await repository.snapshot(false);
+    await deliver(start + 14_000);
+    expect(await repository.snapshot(false)).toEqual(before);
+    await deliver(now);
+    expect((await repository.snapshot(false)).candidate?.startedAt).toBe(now);
+  });
+  it('ignores queued background locations and errors after falling back to foreground', async () => {
+    await tracking.startTracking(true);
+    mocks.location.getBackgroundPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    await tracking.checkTrackingHealth();
+    await seedCandidate();
+    const before = await repository.snapshot(false);
+    await deliver(now + 1);
+    expect(await repository.snapshot(false)).toEqual(before);
+    await mocks.defineTask.mock.calls[0][1]({ error: new Error('late service error') });
+    expect(await repository.snapshot(false)).toEqual(before);
+  });
+  it('keeps reporting genuine task errors and ignores errors once stopped', async () => {
+    await tracking.startTracking(true);
+    await deliver(now);
+    const fail = () => mocks.defineTask.mock.calls[0][1]({ error: new Error('service error') });
+    await fail();
+    expect(await repository.snapshot(false)).toMatchObject({
+      candidate: null,
+      status: 'uncertain',
+    });
+    await tracking.stopTracking();
+    const stopped = await repository.snapshot(false);
+    await fail();
+    await deliver(now);
+    expect(await repository.snapshot(false)).toEqual(stopped);
+  });
+  it('uses a new cutoff if the OS collector really had to start again', async () => {
+    await tracking.startTracking(true);
+    now += 10_000;
+    await tracking.reconcileTracking();
+    expect(mocks.location.startLocationUpdatesAsync).toHaveBeenCalledTimes(2);
+    await deliver(start + 9_999);
+    expect((await repository.snapshot(false)).candidate).toBeNull();
+    await deliver(now);
+    expect((await repository.snapshot(false)).candidate?.startedAt).toBe(now);
+  });
+});
 describe('location mode and permissions', () => {
   it('keeps Android background recording available when notification permission is denied', async () => {
     mocks.platform.OS = 'android';
@@ -189,6 +468,9 @@ describe('location mode and permissions', () => {
       'android.permission.POST_NOTIFICATIONS',
     );
     expect(mocks.location.startLocationUpdatesAsync).toHaveBeenCalledOnce();
+    expect(mocks.location.startLocationUpdatesAsync.mock.calls[0][1]).not.toHaveProperty(
+      'mayShowUserSettingsDialog',
+    );
     expect((await repository.snapshot(false)).diagnostics.collectorMode).toBe('background');
   });
   it('does not prompt for Android notifications during foreground recording or restoration', async () => {
@@ -197,6 +479,17 @@ describe('location mode and permissions', () => {
     await repository.setRecording(true, 'background');
     await tracking.reconcileTracking();
     expect(mocks.notifications.request).not.toHaveBeenCalled();
+  });
+  it('subscribes to Android foreground GPS without requiring network location settings', async () => {
+    mocks.platform.OS = 'android';
+    await tracking.startTracking(false);
+    expect(mocks.location.watchPositionAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accuracy: mocks.location.Accuracy.High,
+        mayShowUserSettingsDialog: false,
+      }),
+      expect.any(Function),
+    );
   });
   it('does not request a runtime notification permission on Android before API 33', async () => {
     mocks.platform.OS = 'android';
@@ -209,6 +502,9 @@ describe('location mode and permissions', () => {
     await tracking.startTracking(false);
     expect(mocks.location.requestBackgroundPermissionsAsync).not.toHaveBeenCalled();
     expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+    expect(mocks.location.watchPositionAsync.mock.calls[0][0]).not.toHaveProperty(
+      'mayShowUserSettingsDialog',
+    );
     expect((await repository.snapshot(false)).recordingMode).toBe('foreground');
   });
   it('keeps the selected foreground mode after restart even with Always permission', async () => {
@@ -217,6 +513,26 @@ describe('location mode and permissions', () => {
     expect(mocks.location.startLocationUpdatesAsync).not.toHaveBeenCalled();
     expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
   });
+  it.each([
+    [false, '휴대폰 권한 설정 열기'],
+    [true, '위치 접근이 필요합니다'],
+  ] as const)(
+    'explains how to recover after foreground denial (can ask again: %s)',
+    async (canAskAgain, hint) => {
+      mocks.location.requestForegroundPermissionsAsync.mockResolvedValueOnce({
+        status: 'denied',
+        canAskAgain,
+      });
+      await expect(tracking.startTracking(true)).rejects.toThrow(hint);
+      expect(mocks.location.requestBackgroundPermissionsAsync).not.toHaveBeenCalled();
+      expect(mocks.location.startLocationUpdatesAsync).not.toHaveBeenCalled();
+      expect(mocks.location.watchPositionAsync).not.toHaveBeenCalled();
+      expect((await repository.snapshot(false)).recording).toBe(false);
+      await tracking.startTracking(false);
+      expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+      expect((await repository.snapshot(false)).recordingMode).toBe('foreground');
+    },
+  );
   it('requests both permissions before starting background recording', async () => {
     await tracking.startTracking(true);
     expect(mocks.location.requestForegroundPermissionsAsync).toHaveBeenCalledOnce();
@@ -249,6 +565,22 @@ describe('location mode and permissions', () => {
     mocks.location.startLocationUpdatesAsync.mockRejectedValue(new Error('service failure'));
     await expect(tracking.startTracking(true)).rejects.toThrow('service failure');
     expect((await repository.snapshot(false)).recording).toBe(false);
+  });
+  it('lets the map open with recording stopped when the OS fails to restore a watcher', async () => {
+    await repository.setRecording(true);
+    await seedCandidate();
+    mocks.location.watchPositionAsync.mockRejectedValueOnce(Error('native watch refused'));
+    await tracking.reconcileTracking();
+    expect(await repository.snapshot(false)).toMatchObject({
+      status: 'uncertain',
+      recording: false,
+      candidate: null,
+      diagnostics: { collectorMode: 'off' },
+    });
+    expect(mocks.location.getBackgroundPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
+    await tracking.startTracking(false);
+    expect((await repository.snapshot(false)).recording).toBe(true);
   });
   it('stops desired recording when foreground permission is revoked', async () => {
     await repository.setRecording(true, 'background');
@@ -357,6 +689,35 @@ describe('location mode and permissions', () => {
     expect(state.status).toBe('uncertain');
     expect(state.diagnostics.collectorMode).toBe('off');
   });
+  it.each(['ios', 'android'])('ignores fixes from before a new %s foreground watch', async (os) => {
+    mocks.platform.OS = os;
+    const started = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
+    try {
+      await tracking.startTracking(false);
+      const callback = mocks.location.watchPositionAsync.mock.calls[0][1] as (
+        location: LocationObject,
+      ) => void;
+      const deliver = (timestamp: number) =>
+        callback({
+          coords: { latitude: 37, longitude: 127, accuracy: 10 },
+          timestamp,
+        } as LocationObject);
+
+      clock.mockReturnValue(started + 500);
+      deliver(started - 31_032);
+      deliver(started - 1);
+      expect(mocks.saveObservations).not.toHaveBeenCalled();
+      deliver(started);
+      deliver(started + 36);
+      expect(mocks.saveObservations.mock.calls.map(([samples]) => samples[0].timestamp)).toEqual([
+        started,
+        started + 36,
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('ignores callbacks from a foreground subscription after leaving the screen', async () => {
     await tracking.startTracking(false);
     const callback = mocks.location.watchPositionAsync.mock.calls[0][1] as (
@@ -442,5 +803,50 @@ describe('location mode and permissions', () => {
     await Promise.resolve();
     expect(interrupt).not.toHaveBeenCalled();
     expect((await repository.snapshot(false)).diagnostics.collectorMode).toBe('foreground');
+  });
+});
+describe('Android new subscription boundaries', () => {
+  it.each(['resume', 'permission-fallback'])('uses a new foreground cutoff on %s', async (mode) => {
+    mocks.platform.OS = 'android';
+    const initial = 1_800_000_000_000;
+    const restarted = initial + 40_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(initial);
+    try {
+      await tracking.startTracking(mode === 'permission-fallback');
+      const watchers = mocks.location.watchPositionAsync.mock.calls;
+      const fix = (timestamp: number) =>
+        ({ coords: { latitude: 37, longitude: 127, accuracy: 10 }, timestamp }) as LocationObject;
+      if (mode === 'resume') {
+        expect(watchers).toHaveLength(1);
+        await tracking.onAppStateChange('background');
+        clock.mockReturnValue(restarted);
+        await tracking.onAppStateChange('active');
+        expect(watchers).toHaveLength(2);
+        watchers[0][1](fix(restarted + 1));
+      } else {
+        expect(watchers).toHaveLength(0);
+        mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(true);
+        mocks.location.getBackgroundPermissionsAsync.mockResolvedValue({ status: 'denied' });
+        clock.mockReturnValue(restarted);
+        await tracking.checkTrackingHealth();
+        expect(watchers).toHaveLength(1);
+        expect(mocks.location.stopLocationUpdatesAsync).toHaveBeenCalled();
+      }
+      const [options, callback] = watchers[watchers.length - 1];
+      expect(options.mayShowUserSettingsDialog).toBe(false);
+      clock.mockReturnValue(restarted + 500);
+      callback(fix(restarted - 31_032));
+      callback(fix(restarted - 1));
+      expect(mocks.saveObservations).not.toHaveBeenCalled();
+      callback(fix(restarted));
+      callback(fix(restarted + 36));
+      expect(mocks.saveObservations.mock.calls.map(([samples]) => samples[0].timestamp)).toEqual([
+        restarted,
+        restarted + 36,
+      ]);
+      expect((await repository.snapshot(false)).diagnostics.collectorMode).toBe('foreground');
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

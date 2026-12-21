@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupRegionHistory } from '../src/domain/regionHistory';
+import { groupRegionHistory, historyForRegion } from '../src/domain/regionHistory';
 import { collectionStats } from '../src/domain/collection';
 import type { Photo, Visit } from '../src/domain/types';
 
@@ -20,6 +20,19 @@ const photo = (id: string, visitId: string, createdAt: number): Photo => ({
 });
 
 describe('region history', () => {
+  it('opens only the requested region while keeping every photo in the same order as the records list', () => {
+    const visits = Array.from({ length: 228 }, (_, i) => visit('v' + i, 'r' + i, 500 - i));
+    visits.push(visit('again', 'r1', 700), { ...visit('removed', 'r1', 800), deletedAt: 900 });
+    const photos = Array.from({ length: 240 }, (_, i) => photo('p' + i, i % 2 ? 'v1' : 'again', i));
+    photos.push(photo('deleted', 'removed', 250), photo('outside', 'v2', 260));
+    const detail = historyForRegion('r1', visits, photos);
+    expect(detail).toEqual(groupRegionHistory(visits, photos)[0]);
+    expect(detail?.photos).toHaveLength(240);
+    expect(detail?.photos[0].id).toBe('p239');
+    expect(detail?.photos.at(-1)?.id).toBe('p0');
+    expect(historyForRegion('missing', visits, photos)).toBeUndefined();
+  });
+
   it('shows four visits to the same region as one collected region while preserving sessions', () => {
     const visits = [
       visit('a1', 'A', 100),

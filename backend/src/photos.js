@@ -86,8 +86,7 @@ function createPhotos(db, authenticate, uploadsDir) {
           headers: { 'Cache-Control': 'private, no-store' },
         },
         (error) => {
-          if (error && !res.headersSent)
-            next(new HttpError(404, 'PHOTO_NOT_FOUND', 'Photo not found.'));
+          if (error) next(new HttpError(404, 'PHOTO_NOT_FOUND', 'Photo not found.'));
         },
       );
     });

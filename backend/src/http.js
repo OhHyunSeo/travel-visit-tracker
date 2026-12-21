@@ -8,8 +8,13 @@ class HttpError extends Error {
 // Express 4 does not forward rejected async handlers automatically.
 const asyncRoute = (handler) => (req, res, next) =>
   Promise.resolve(handler(req, res, next)).catch(next);
-function errorHandler(error, req, res, next) {
-  if (res.headersSent) return next(error);
+function errorHandler(error, req, res, _next) {
+  // Keep all four arguments for Express. Once streaming has started, a second
+  // response is impossible and the default handler can log the raw exception.
+  if (res.headersSent) {
+    if (!res.writableEnded && !res.destroyed) res.destroy();
+    return;
+  }
   const status =
     error instanceof HttpError
       ? error.status

@@ -1,13 +1,13 @@
 import { create } from 'zustand';
 import { AuthClient } from '../services/authClient';
 import { authFetch } from '../services/authTransport';
-import { SessionManager, type SessionState } from '../services/sessionManager';
+import { SessionManager, type SessionState, type StartupMode } from '../services/sessionManager';
 import { credentials } from '../services/credentials';
 import { stopTracking } from '../services/tracking';
 import { getRepository, repositoryForOwner } from '../storage/database';
 type AuthState = SessionState & {
   notice: string | null;
-  initialize(): Promise<void>;
+  initialize(mode?: StartupMode): Promise<void>;
   signIn(apiUrl: string, email: string, password: string, username?: string): Promise<void>;
   logout(): Promise<void>;
   check(): Promise<void>;
@@ -32,9 +32,9 @@ export const useAuthStore = create<AuthState>((set) => {
     session: null,
     status: 'guest',
     notice: null,
-    initialize: () =>
+    initialize: (mode) =>
       initialized ??
-      (initialized = manager.restore().catch((error) => {
+      (initialized = manager.restore(mode).catch((error) => {
         initialized = null;
         throw error;
       })),

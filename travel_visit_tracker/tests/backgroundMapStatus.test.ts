@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   backgroundMapStatusMessage,
   checkBackgroundMapStatus,
+  downloadProgressKey,
 } from '../src/ui/BackgroundMapStatus.native';
 
 const recover = vi.hoisted(() => vi.fn());
@@ -30,6 +31,18 @@ afterEach(() => {
 });
 
 describe('background map settings status', () => {
+  it('only restarts the delay timer for a new pack or new saved data', () => {
+    const active = { ...progress, kind: 'incomplete' as const, downloading: true };
+    const key = downloadProgressKey(active);
+    expect(key).not.toBeNull();
+    expect(downloadProgressKey({ ...active, requiredResourceCount: 6 })).toBe(key);
+    expect(downloadProgressKey({ ...active, completedTileCount: 2 })).not.toBe(key);
+    expect(downloadProgressKey({ ...active, completedResourceCount: 3 })).not.toBe(key);
+    expect(downloadProgressKey({ ...active, packId: 'replacement' })).not.toBe(key);
+    expect(downloadProgressKey({ ...active, downloading: false })).toBeNull();
+    expect(downloadProgressKey({ ...active, storageFull: true })).toBeNull();
+    expect(downloadProgressKey(complete)).toBeNull();
+  });
   it('does not display a fully counted download as completed while the SDK reports it active', () => {
     expect(backgroundMapStatusMessage({ ...progress, kind: 'incomplete', downloading: true })).toBe(
       '배경 지도를 저장하고 있습니다.',

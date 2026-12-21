@@ -250,6 +250,8 @@ describe('atomic owner and UUID migration', () => {
   });
   it('rolls back the schema and version when region initialization fails after the migration', async () => {
     seedLegacy(1);
+    // Only a changed region needs a write during startup.
+    db.prepare('UPDATE regions SET name=? WHERE id=?').run('Legacy A', 'A');
     const before = stored(),
       schema = definition();
     await expect(
@@ -318,6 +320,50 @@ describe('atomic owner and UUID migration', () => {
 
 describe('same UUID in separate owners', () => {
   beforeEach(async () => initialize());
+  it('rejects stale attachment and deletion writes queued behind an account switch', async () => {
+    const first = await addSameIds(owner);
+    const second = await addSameIds(otherOwner);
+    await first.activateOwner();
+    const before = await Promise.all([first.snapshot(false), second.snapshot(false)]);
+    const switching = second.activateOwner();
+    const adding = first.addPhoto({
+      id: 'late',
+      visitId,
+      uri: 'visit-photos/late.jpg',
+      createdAt: epoch + 600000,
+    });
+    const deleting = first.deleteVisit(visitId, deletionId, epoch + 600000, [photoId]);
+    await Promise.all([
+      switching,
+      expect(adding).rejects.toThrow('계정'),
+      expect(deleting).rejects.toThrow('계정'),
+    ]);
+    expect(await Promise.all([first.snapshot(false), second.snapshot(false)])).toEqual(before);
+  });
+  it('requires fresh confirmation when the attached photos change before deletion', async () => {
+    const repo = await addSameIds(owner);
+    const before = await repo.snapshot(false);
+    await expect(repo.deleteVisit(visitId, deletionId, epoch + 500000, [])).rejects.toThrow('사진');
+    expect(await repo.snapshot(false)).toEqual(before);
+  });
+  it.each([
+    ['visit-photos/shared.jpg', 'visit-photos/shared.jpg'],
+    ['file:///Documents/visit-photos/shared.jpg', 'visit-photos/shared.jpg'],
+    ['visit-photos/shared.jpg', 'file:///Documents/visit-photos/shared.jpg'],
+  ])('preserves a shared file across owners (%s, %s)', async (first, second) => {
+    const a = await addSameIds(owner);
+    const b = await addSameIds(otherOwner);
+    const setUri = db.prepare('UPDATE photos SET uri=? WHERE owner_id=? AND id=?');
+    setUri.run(first, owner, photoId);
+    setUri.run(second, otherOwner, photoId);
+    const before = await b.snapshot(false);
+    await a.activateOwner();
+    expect(await a.deleteVisit(visitId, deletionId, epoch + 500000, [photoId])).toEqual([]);
+    expect((await a.snapshot(false)).visits).toHaveLength(0);
+    expect(await b.snapshot(false)).toEqual(before);
+    await b.activateOwner();
+    expect(await b.deleteVisit(visitId, deletionId, epoch + 600000, [photoId])).toEqual([second]);
+  });
   it('keeps visits, photos, frozen fingerprints, attempts and ACKs independent', async () => {
     const a = await addSameIds(owner),
       b = await addSameIds(otherOwner);
@@ -369,7 +415,8 @@ describe('same UUID in separate owners', () => {
     const bRows = db
       .prepare('SELECT * FROM photo_backup_metadata WHERE owner_id=?')
       .all(otherOwner);
-    expect(await a.deleteVisit(visitId, deletionId, epoch + 500000)).toEqual([
+    await a.activateOwner();
+    expect(await a.deleteVisit(visitId, deletionId, epoch + 500000, [photoId])).toEqual([
       `file:///synthetic/${owner}.png`,
     ]);
     expect((await b.snapshot(false)).visits).toEqual(beforeB.visits);

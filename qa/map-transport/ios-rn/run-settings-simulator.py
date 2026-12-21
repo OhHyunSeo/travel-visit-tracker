@@ -3,20 +3,21 @@
 import argparse
 import base64
 from collections import Counter
+from contextlib import closing
 from hashlib import sha256
 import json
 from pathlib import Path
 import plistlib
 import socket
 import socketserver
+import sqlite3
 import ssl
 import subprocess
 import tempfile
 import threading
 import uuid
-from PIL import Image
-from settings_fixture import HOST, make_certificate, pack_resources, require
-from settings_storage import inspect_location_timing, inspect_map, inspect_native_dwell, sqlite_rows, unique_file
+from settings_fixture import settings_region, HOST, make_certificate, pack_resources, require
+from settings_storage import inspect_location_timing, inspect_map, inspect_native_dwell, inspect_visit, sqlite_rows
 
 
 HERE = Path(__file__).resolve().parent
@@ -44,6 +45,8 @@ class Fixture(socketserver.ThreadingTCPServer):
         self.requests = []
         self.errors = []
         self.lock = threading.Lock()
+        self.truncated_path = None
+        self.truncations = 0
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
         self.tls.load_cert_chain(keys / 'fixture.pem', keys / 'fixture.key')
@@ -54,7 +57,12 @@ class Fixture(socketserver.ThreadingTCPServer):
 
     def snapshot(self):
         with self.lock:
-            return {'requests': list(self.requests), 'errors': list(self.errors)}
+            return {'requests': list(self.requests), 'errors': list(self.errors),
+                    'truncations': self.truncations}
+
+    def truncate(self, path):
+        with self.lock:
+            self.truncated_path = path
 
 
 class Request(socketserver.BaseRequestHandler):
@@ -73,13 +81,19 @@ class Request(socketserver.BaseRequestHandler):
                 verb, path, protocol = line.split(' ')
                 require((verb, protocol, end, extra) == ('GET', 'HTTP/1.1', '', '') and
                         len(headers) == len(HEADERS) and set(headers) == HEADERS, 'unexpected request headers')
-                require(path in site.resources, 'unexpected map resource')
+                require(path in site.resources, f'unexpected synthetic map resource: {path[:144]}')
                 content_type, body = site.resources[path]
+                with site.lock:
+                    truncate = path == site.truncated_path
+                # Keep the original Content-Length so a short response cannot look complete.
+                payload = body[:len(body) // 2] if truncate else body
                 connection.sendall((f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n'
                                     f'Content-Type: {content_type}\r\nConnection: close\r\n'
-                                    'Cache-Control: max-age=3600\r\n\r\n').encode('ascii') + body)
+                                    'Cache-Control: max-age=3600\r\n\r\n').encode('ascii') + payload)
                 with site.lock:
                     site.requests.append(path)
+                    if truncate:
+                        site.truncations += 1
                 try:
                     connection.unwrap().close()
                 except OSError:
@@ -108,39 +122,6 @@ def configured_run(source, variables):
     return path
 
 
-def inspect_visit(container, region_id, native_dwell):
-    database = unique_file(container, 'trip-painting-v1.db')
-    visits = sqlite_rows(database, 'SELECT id,owner_id,region_id,source,started_at,confirmed_at,deleted_at FROM visits')
-    photos = sqlite_rows(database, 'SELECT id,owner_id,visit_id,uri FROM photos')
-    outbox = sqlite_rows(database, 'SELECT id,owner_id,entity_type,entity_id,operation,attempts FROM outbox ORDER BY entity_type')
-    require(len(visits) == len(photos) == 1 and not sqlite_rows(database, 'PRAGMA foreign_key_check'),
-            'unexpected visit, photo or foreign key state')
-    [(visit, owner, region, source, started, confirmed, deleted)] = visits
-    [(photo, photo_owner, parent, uri)] = photos
-    fresh_dwell = 300_000 <= confirmed - started <= 330_000 if native_dwell else confirmed - started == 300_000
-    require((owner, region, source, deleted) == ('guest', region_id, 'gps', None) and fresh_dwell
-            and (photo_owner, parent) == (owner, visit), 'the saved photo or visit is linked to the wrong record')
-    require([entry[1:] for entry in outbox] == [
-        (owner, 'photo', photo, 'upsert', 0), (owner, 'visit', visit, 'upsert', 0)],
-        'the two local backup entries did not stay queued')
-    relative = Path(uri)
-    require(relative.parts in [('visit-photos', f'{photo}.{extension}') for extension in ('png', 'jpg', 'jpeg')]
-            and str(uuid.UUID(photo)) == photo.lower(), 'unexpected photo URI')
-    root = container / 'Documents' / 'visit-photos'
-    file = container / 'Documents' / relative
-    require(file.is_file() and file.resolve() == file and root.resolve().is_relative_to(container),
-            'the attached file is outside the isolated app')
-    content = file.read_bytes()
-    require(0 < len(content) < 64 * 1024, 'unexpected synthetic photo size')
-    with Image.open(file) as picture:
-        require(picture.size == (32, 24), 'wrong synthetic photo dimensions')
-        color = picture.convert('RGB').getpixel((16, 12))
-        require(all(abs(actual - expected) <= 4 for actual, expected in zip(color, (24, 188, 91))),
-                'the attachment is not the selected synthetic photo')
-    return {'visits': visits, 'photos': photos, 'outbox': outbox, 'photoBytes': len(content),
-            'photoSHA256': sha256(content).hexdigest()}
-
-
 def screenshot_file(attachments, name):
     manifest = json.loads((attachments / 'manifest.json').read_bytes())
     images = [entry for test in manifest for entry in test['attachments']
@@ -152,6 +133,8 @@ def screenshot_file(attachments, name):
 
 
 def screenshot_colors(attachments, name, targets):
+    from PIL import Image
+
     with Image.open(screenshot_file(attachments, name)) as screenshot:
         width, height = screenshot.size
         central = screenshot.crop((width // 4, height // 4, width * 3 // 4, height * 3 // 4)).convert('RGB')
@@ -170,32 +153,76 @@ def visible_map(attachments):
 
 
 def visible_product_map(attachments, output):
-    colors = {'tile': ((45, 100, 233), 3), 'selected': ((17, 212, 196), 4),
+    # RegionMap draws unvisited land (#304a4a at 8%) over the blue fixture tile.
+    tile_colors = {'tile': ((45, 100, 233), 3), 'unvisitedOverTile': ((45, 98, 220), 3)}
+    colors = {**tile_colors, 'selected': ((17, 212, 196), 4),
               'selectedOverTile': ((32, 150, 216), 9)}
     before, _ = screenshot_colors(attachments, 'Product Boundary Before Toggle', colors)
     saved, area = screenshot_colors(attachments, 'Product Saved Map With Visit', colors)
     after, _ = screenshot_colors(attachments, 'Product Boundary After Toggle', colors)
     photo, _ = screenshot_colors(attachments, 'Product Visit Photo', {'photo': ((24, 188, 91), 4)})
     outside, _ = screenshot_colors(attachments, 'Product Outside Saved Region', {
-        'tile': colors['tile'], 'unvisited': ((48, 74, 74), 4),
+        **colors, 'unvisited': ((48, 74, 74), 4),
     })
-    returned, returned_area = screenshot_colors(attachments, 'Product Saved Map After Outside', {'tile': colors['tile']})
+    returned, returned_area = screenshot_colors(attachments, 'Product Saved Map After Outside', tile_colors)
+    saved_tile = saved['tile'] + saved['unvisitedOverTile']
+    returned_tile = returned['tile'] + returned['unvisitedOverTile']
     pixels = {'boundaryBefore': before, 'saved': saved, 'boundaryAfter': after, 'photo': photo['photo'],
-              'outside': outside, 'savedAfterOutside': returned['tile']}
+              'outside': outside, 'savedAfterOutside': returned['tile'],
+              'savedTileCoverage': saved_tile, 'returnedTileCoverage': returned_tile}
     write_json(output / 'product-map-pixels.json', pixels)
-    require(before['tile'] == after['tile'] == 0 and min(before['selected'], after['selected']) >= 1000,
+    tile_signatures = (*tile_colors, 'selectedOverTile')
+    require(all(frame[key] == 0 for frame in (before, after) for key in tile_signatures)
+            and min(before['selected'], after['selected']) >= 1000,
             'the boundary-only map did not show the selected visited region both times')
-    require(saved['tile'] >= area * 0.05 and saved['selectedOverTile'] >= 1000,
+    require(saved_tile >= area * 0.05 and saved['selectedOverTile'] >= 1000,
             'the product map did not show the saved tile and selected region together')
     require(photo['photo'] >= 1000, 'the product visit page did not show the selected synthetic photo')
-    require(outside['tile'] == 0 and outside['unvisited'] >= 1000,
+    require(all(outside[key] == 0 for key in tile_signatures) and outside['unvisited'] >= 1000,
             'selecting outside the pack did not return to the unvisited boundary')
-    require(returned['tile'] >= returned_area * 0.05, 'the saved tile did not return after leaving the pack')
+    require(returned_tile >= returned_area * 0.05, 'the saved tile did not return after leaving the pack')
     return pixels
 
 
-def verify_tests(test_run, output, device, resources, region, fixture=None,
-                 offline_visit=False, product_map=False, location_watch=False, native_dwell=False):
+def isolated_container(device):
+    container = Path(run('xcrun', 'simctl', 'get_app_container', device, BUNDLE, 'data')).resolve()
+    device_root = Path.home() / 'Library/Developer/CoreSimulator/Devices' / device
+    require(container.is_relative_to(device_root.resolve()), 'app data is outside the owned simulator')
+    return container
+
+
+def block_tile_write(device, prepared, block, *, full=False):
+    # Both phases terminate the isolated QA app before changing its synthetic SDK database.
+    container = isolated_container(device)
+    current = inspect_map(container, BUNDLE)
+    require(all(current[field] == prepared[field] for field in ('packId', 'operationId', 'regions'))
+            and not current['tiles'] and len(current['regions']) == 1, 'unexpected SDK pack for write trial')
+    sdk = container / 'Library/Application Support' / BUNDLE / '.mapbox/cache.db'
+    require(sdk.resolve() == sdk and sdk.stat().st_nlink == 1, 'unexpected SDK database link')
+    with closing(sqlite3.connect(sdk.as_uri() + '?mode=rw', uri=True, timeout=1)) as db:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if block and full:
+                # Exhaust the fixture's row IDs, not the host disk. SQLite returns SQLITE_FULL
+                # on the next automatic insert (https://www.sqlite.org/autoinc.html).
+                db.execute('CREATE TABLE tp_trial_capacity (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+                db.execute('INSERT INTO tp_trial_capacity VALUES (9223372036854775807)')
+                db.execute("""CREATE TRIGGER tp_trial_reject_tile BEFORE INSERT ON region_tiles
+                              BEGIN INSERT INTO tp_trial_capacity VALUES (NULL); END""")
+            elif block:
+                db.execute("""CREATE TRIGGER tp_trial_reject_tile BEFORE INSERT ON region_tiles
+                              BEGIN SELECT RAISE(ABORT, 'synthetic SDK tile write failure'); END""")
+            else:
+                db.execute('DROP TRIGGER tp_trial_reject_tile')
+                if full:
+                    db.execute('DROP TABLE tp_trial_capacity')
+            require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)], 'invalid SDK database')
+
+
+def verify_tests(test_run, output, device, resources, area, fixture=None,
+                 offline_visit=False, product_map=False, location_watch=False, native_dwell=False,
+                 retry_fault=None):
+    symbol_trial = any(path.startswith('/fonts/') for path in resources)
     mac_environment = ({
         'TP_SETTINGS_PORT': str(fixture.server_address[1]),
         'TP_SETTINGS_CERT': base64.b64encode((fixture.keys / 'fixture.der').read_bytes()).decode('ascii'),
@@ -206,11 +233,12 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
     stopped = False
     try:
         def phase(name):
-            online = name in ('prepare', 'download')
+            online = name in ('prepare', 'download', 'interrupted', 'retry')
             variables = mac_environment or {'TP_SETTINGS_MODE': 'embedded-online' if online else 'embedded-offline'}
-            configured = configured_run(test_run, {**variables, 'TP_SETTINGS_REGION': region,
+            configured = configured_run(test_run, {**variables, 'TP_SETTINGS_REGION': area['name'],
                                                    'TP_SETTINGS_OFFLINE_VISIT': '1' if offline_visit else '0',
                                                    'TP_SETTINGS_PRODUCT_MAP': '1' if product_map else '0',
+                                                   'TP_SETTINGS_TRUNCATE_TILE': '1' if retry_fault == 'network' else '0',
                                                    'TP_SETTINGS_NATIVE_DWELL': '1' if native_dwell else '0'})
             proof = output / f'{name}.xcresult'
             try:
@@ -223,6 +251,8 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
                     ], check=True, stdout=log, stderr=subprocess.STDOUT,
                        timeout=470 if name == 'record' and native_dwell else 200)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if fixture:
+                    write_json(output / f'{name}-server.json', fixture.snapshot())
                 with (output / f'{name}-runtime-private.log').open('w') as log:
                     subprocess.run(['xcrun', 'simctl', 'spawn', device, 'log', 'show', '--last', '3m',
                                     '--style', 'compact', '--predicate', 'process == "TripPainting"'],
@@ -230,10 +260,15 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
                 raise
             finally:
                 configured.unlink()
-            container = Path(run('xcrun', 'simctl', 'get_app_container', device, BUNDLE, 'data')).resolve()
-            device_root = Path.home() / 'Library/Developer/CoreSimulator/Devices' / device
-            require(container.is_relative_to(device_root.resolve()), 'app data is outside the owned simulator')
+            container = isolated_container(device)
             data = inspect_map(container, BUNDLE)
+            if symbol_trial:
+                sdk = container / 'Library/Application Support' / BUNDLE / '.mapbox/cache.db'
+                data['packResourceURLs'] = sqlite_rows(sdk, '''
+                    SELECT rr.region_id, r.url FROM region_resources rr
+                    JOIN resources r ON r.id = rr.resource_id
+                    ORDER BY rr.region_id, r.url
+                ''')
             write_json(output / f'{name}-storage.json', data)
             if offline_visit and not online:
                 data['visitEvidence'] = inspect_visit(container, data['plan']['regionId'], native_dwell)
@@ -255,7 +290,7 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
         def phase_with_location(name, speed):
             run('xcrun', 'simctl', 'privacy', device, 'grant', 'location', BUNDLE)
             run('xcrun', 'simctl', 'location', device, 'start', f'--speed={speed}', '--interval=2',
-                '38.2045,128.5918', '38.2045,128.5940')
+                *(f'{lat},{lon}' for lon, lat in area['route']))
             try:
                 return phase(name)
             finally:
@@ -265,12 +300,52 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
         require(prepared['packId'] and len(prepared['regions']) == 1 and not prepared['tiles'] and
                 not prepared['budget'] and not before['requests'] and not before['errors'],
                 'preparing the pack consumed network or did not bind the SDK region')
-        downloaded, wire, port = phase('download')
+        expected = Counter(resources.keys())
+        failed_attempts = 0
+        if retry_fault:
+            [tile] = [url for url in resources if not url.startswith('/sprites/')]
+            if retry_fault == 'network':
+                fixture.truncate(tile)
+            else:
+                block_tile_write(device, prepared, True, full=retry_fault == 'full')
+            interrupted, first_wire, _ = phase('interrupted')
+            write_json(output / 'interrupted-server.json', first_wire)
+            # The SDK may automatically retry a truncated tile before the user pauses.
+            failed_attempts = first_wire['truncations'] if retry_fault == 'network' else 1
+            expected[tile] = failed_attempts
+            require(failed_attempts > 0 and not first_wire['errors'] and
+                    Counter(first_wire['requests']) == expected and
+                    interrupted['operationId'] == prepared['operationId'] and
+                    interrupted['packId'] == prepared['packId'] and not interrupted['tiles'] and
+                    interrupted['budget'] == [[(failed_attempts, len(first_wire['requests']) * 4096)]],
+                    'the first transfer did not leave the original incomplete pack and charges')
+            if retry_fault == 'network':
+                fixture.truncate(None)
+            else:
+                block_tile_write(device, prepared, False, full=retry_fault == 'full')
+            expected[tile] += 1
+        downloaded, wire, port = phase('retry' if retry_fault else 'download')
         write_json(output / 'server.json', wire)
-        require(not wire['errors'] and Counter(wire['requests']) == Counter(resources.keys()), 'wrong download requests')
+        require(not wire['errors'] and Counter(wire['requests']) == expected, 'wrong download requests')
         require(downloaded['packId'] == prepared['packId'] and downloaded['plan'] == prepared['plan'] and
-                len(downloaded['regions']) == len(downloaded['tiles']) == 1 and downloaded['budget'] == [[(1, 20_480)]],
+                downloaded['operationId'] == prepared['operationId'] and downloaded['regions'] == prepared['regions'] and
+                downloaded['plan']['regionId'] == area['regionId'] and len(downloaded['regions']) == 1 and
+                len(downloaded['tiles']) == len(area['tiles']) and
+                downloaded['budget'] == [[(len(area['tiles']) + failed_attempts, len(wire['requests']) * 4096)]],
                 'invalid completed pack or ledger')
+        if retry_fault:
+            require(wire['truncations'] == first_wire['truncations'], 'retry returned an incomplete body')
+            require(len(interrupted['resources']) == 5 and
+                    sorted(interrupted['resources']) == sorted(downloaded['resources']),
+                    'style or sprite links changed during the tile retry')
+        if symbol_trial:
+            [(region_id,)] = downloaded['regions']
+            style_digest = sha256(downloaded['style'].encode('utf-8')).hexdigest()
+            root = f'https://offline-style.trip-painting.invalid/v2/{downloaded["operationId"]}/{style_digest}'
+            symbols = [path for path in resources if path.startswith(('/fonts/', '/sprites/'))]
+            urls = [root + '/style.json', *(root + '/resource' + path for path in symbols)]
+            require(downloaded['packResourceURLs'] == sorted((region_id, url) for url in urls),
+                    'the saved pack does not link the expected style, font ranges and sprite files')
         if fixture:
             fixture.shutdown()
             fixture.server_close()
@@ -316,12 +391,19 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
             '--output-path', str(output / 'offline-attachments'))
         attachments = output / 'offline-attachments'
         product_pixels = visible_product_map(attachments, output) if product_map else None
-        colored = product_pixels['saved']['tile'] if product_pixels else visible_map(attachments)
+        colored = product_pixels['savedTileCoverage'] if product_pixels else visible_map(attachments)
         result = {'passed': True, 'regionId': reopened['plan']['regionId'],
                  'zoomRange': [reopened['plan']['minZoom'], reopened['plan']['maxZoom']],
                  'fixtureLocation': 'mac' if fixture else 'embedded',
                  'prepareRequests': 0, 'downloadRequests': len(wire['requests']), 'offlineRender': True,
                  'offlineTileColorPixels': colored, 'tiles': len(reopened['tiles']), 'budget': reopened['budget']}
+        if retry_fault:
+            result.update(failedTileAttempts=failed_attempts, retryRequests=1,
+                          preservedResourceLinks=len(downloaded['resources']), offlineNewMapRequests=0)
+            if retry_fault == 'network':
+                result.update(truncatedResponses=wire['truncations'])
+            else:
+                result.update(rejectedTileWrite=True, storageFault=retry_fault)
         if offline_visit:
             result.update(offlineVisits=1, offlinePhotos=1, matchingPhotoAfterRestart=True, offlineNewMapRequests=0)
         if product_pixels:
@@ -330,6 +412,25 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
             result['foregroundSimulatorLocation'] = location_timing
         if native_dwell:
             result['foregroundSimulatorDwell'] = dwell_timing
+        if symbol_trial:
+            colors = {'hangul': ((239, 20, 117), 4), 'icon': ((255, 190, 5), 4)}
+            if product_map:
+                # The saved layer may be covered by the selected region's 45% mint fill.
+                mint = (17, 212, 196)
+                for key, (base, _) in list(colors.items()):
+                    mixed = tuple(round(0.55 * channel + 0.45 * overlay) for channel, overlay in zip(base, mint))
+                    colors[key + 'UnderVisit'] = (mixed, 5)
+                counts, _ = screenshot_colors(attachments, 'Product Saved Map With Visit', colors)
+                for label in ('Product Boundary Before Toggle', 'Product Boundary After Toggle'):
+                    boundary, _ = screenshot_colors(attachments, label, colors)
+                    require(max(boundary.values()) < 80, 'the boundary control also contains symbol colors')
+            else:
+                counts, _ = screenshot_colors(attachments, 'Saved Map After Offline Restart', colors)
+            write_json(output / 'offline-symbol-pixels.json', counts)
+            require(all(counts[key] + counts.get(key + 'UnderVisit', 0) >= 80 for key in ('hangul', 'icon')),
+                    'offline screenshot did not show both the Hangul label and the icon')
+            result.update(offlineSymbolPixels=counts, linkedSymbolResources=len(symbols),
+                          offlineNewMapRequests=0)
         write_json(output / 'summary.json', result)
     finally:
         if fixture and not stopped:
@@ -339,6 +440,8 @@ def verify_tests(test_run, output, device, resources, region, fixture=None,
 
 
 def main():
+    from PIL import Image
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', type=Path)
     parser.add_argument('region_name')
@@ -348,9 +451,14 @@ def main():
     parser.add_argument('--product-map', action='store_true', help='verify the actual map and region detail routes')
     parser.add_argument('--location-watch', action='store_true', help='verify real foreground collection of simulator locations')
     parser.add_argument('--native-dwell', action='store_true', help='record the visit from simulator locations over five real minutes')
+    fault = parser.add_mutually_exclusive_group()
+    fault.add_argument('--storage-retry', dest='retry_fault', action='store_const', const='abort',
+                       help='abort a tile write and retry the same pack')
+    fault.add_argument('--storage-full-retry', dest='retry_fault', action='store_const', const='full',
+                       help='force SQLITE_FULL on a tile write without filling the disk, then retry')
+    fault.add_argument('--network-retry', dest='retry_fault', action='store_const', const='network',
+                       help='cut the synthetic tile response in half until paused, then retry')
     args = parser.parse_args()
-    if args.offline_visit and not args.embedded:
-        parser.error('the offline visit trial requires the bundled fixture')
     if args.product_map and not args.offline_visit:
         parser.error('the product map trial requires an isolated visit and photo')
     if (args.location_watch or args.native_dwell) and not args.offline_visit:
@@ -367,6 +475,12 @@ def main():
     require(args.embedded == (app / 'SettingsFixtureResources.json').is_file(), 'the build does not match the requested fixture mode')
     catalog = json.loads((stage / 'product-source/data/reviewed-background-map.json').read_bytes())
     resources = pack_resources(catalog)
+    area = settings_region(catalog['regions'][0]['regionId'])
+    if args.retry_fault:
+        require(not args.embedded and len(area['tiles']) == 1 and len(resources) == 5 and
+                sum(url.startswith('/sprites/') for url in resources) == 4,
+                'retry requires the Mac single-tile settings fixture')
+    require(area['name'] == args.region_name, 'selected region does not match the staged catalog')
     output = args.results.resolve()
     output.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='tp-map-settings-key-') as directory:
@@ -375,18 +489,21 @@ def main():
         try:
             run('xcrun', 'simctl', 'boot', device, timeout=60)
             run('xcrun', 'simctl', 'bootstatus', device, '-b', timeout=165)
+            if args.offline_visit:
+                photo = keys / 'SyntheticTripPhoto.png'
+                Image.new('RGB', (32, 24), (24, 188, 91)).save(photo)
+                run('xcrun', 'simctl', 'addmedia', device, str(photo), timeout=60)
             if args.embedded:
-                if args.offline_visit:
-                    photo = keys / 'SyntheticTripPhoto.png'
-                    Image.new('RGB', (32, 24), (24, 188, 91)).save(photo)
-                    run('xcrun', 'simctl', 'addmedia', device, str(photo), timeout=60)
-                verify_tests(test_run, output, device, resources, args.region_name,
+                verify_tests(test_run, output, device, resources, area,
                              offline_visit=args.offline_visit, product_map=args.product_map,
                              location_watch=args.location_watch, native_dwell=args.native_dwell)
             else:
                 make_certificate(keys, 'fixture', 'DNS:' + HOST)
                 with Fixture(keys, resources) as fixture:
-                    verify_tests(test_run, output, device, resources, args.region_name, fixture)
+                    verify_tests(test_run, output, device, resources, area, fixture,
+                                 offline_visit=args.offline_visit, product_map=args.product_map,
+                                 location_watch=args.location_watch, native_dwell=args.native_dwell,
+                                 retry_fault=args.retry_fault)
         finally:
             subprocess.run(['xcrun', 'simctl', 'shutdown', device], check=False, capture_output=True, timeout=60)
             run('xcrun', 'simctl', 'delete', device, timeout=60)

@@ -19,6 +19,21 @@ function serializedPlan(change: (input: Record<string, unknown>) => void): strin
 }
 
 describe('background map planning without SDK or network access', () => {
+  it('distinguishes the two Gangseo districts and keeps each saved plan on its original boundary', () => {
+    const matches = regions.filter((region) => region.sourceName === 'Gangseo-gu');
+    expect(matches).toHaveLength(2);
+    for (const [name, id] of [
+      ['서울 강서구', 'gb:91817680B75936691302089'],
+      ['부산 강서구', 'gb:91817680B91211823266814'],
+    ]) {
+      const region = matches.find((item) => item.name === name)!;
+      expect(region.id).toBe(id);
+      expect(region.feature.properties.name).toBe(name);
+      const plan = planBackgroundMap(region.id, revision, 9, 9);
+      expect(readBackgroundMapPlan(JSON.stringify(plan))).toMatchObject({ regionId: id, bounds: region.bounds });
+    }
+  });
+
   it.each([
     ['Gangnam-gu', 64],
     ['Jeju-si', 181],

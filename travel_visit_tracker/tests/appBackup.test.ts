@@ -122,6 +122,8 @@ function snapshot(id: string, pending: number): AppSnapshot {
 function repository(ownerId: string, state = backupState()) {
   return {
     ownerId,
+    developmentVisit: vi.fn(),
+    deleteVisit: vi.fn(async () => [] as string[]),
     state,
     restoration: { state: vi.fn(async () => ({ ...emptyRestoreState })) },
     snapshot: vi.fn(async () => snapshot(ownerId, state.pendingVisits + state.pendingPhotos)),
@@ -193,7 +195,98 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('refreshes the committed stop status even when closing the native service fails', async () => {
+  const repo = await show(null);
+  app.setState({ recording: true });
+  repo.snapshot.mockResolvedValue({ ...snapshot('guest', 0), status: 'stop-pending' });
+  const { stopTracking } = await import('../src/services/tracking');
+  const { UserFacingError } = await import('../src/domain/userFacingError');
+  vi.mocked(stopTracking).mockRejectedValueOnce(new UserFacingError('종료 확인 필요'));
+  await app.getState().tracking(false);
+  expect(app.getState()).toMatchObject({
+    recording: false,
+    status: 'stop-pending',
+    error: '종료 확인 필요',
+    busy: false,
+  });
+});
+
+describe('errors shown to the user', () => {
+  const nativeFailure = new Error('file:///private/example.png token=synthetic latitude=0');
+  it('keeps low-level storage failures out of the startup screen', async () => {
+    app.setState({ ready: false });
+    mocks.auth.initialize.mockRejectedValueOnce(nativeFailure);
+    await app.getState().initialize();
+    expect(app.getState().error).toBe('저장된 기록을 열지 못했습니다. 다시 시도해 주세요.');
+    expect(app.getState().ready).toBe(false);
+    expect(app.getState().canOpenGuest).toBe(false);
+    await app.getState().initialize('guest');
+    expect(mocks.auth.initialize).toHaveBeenCalledOnce();
+  });
+  it('waits for an explicit guest recovery choice and handles a double press once', async () => {
+    const { SavedLoginUnavailable } = await import('../src/services/sessionManager');
+    const { reconcileTracking } = await import('../src/services/tracking');
+    await show(null);
+    app.setState({ ready: false });
+    mocks.auth.initialize.mockRejectedValueOnce(new SavedLoginUnavailable());
+    mocks.auth.check.mockResolvedValue(undefined);
+    await app.getState().initialize();
+    expect(app.getState()).toMatchObject({ ready: false, canOpenGuest: true, busy: false });
+    expect(reconcileTracking).not.toHaveBeenCalled();
+    await Promise.all([app.getState().initialize('guest'), app.getState().initialize('guest')]);
+    expect(mocks.auth.initialize.mock.calls).toEqual([['saved'], ['guest']]);
+    expect(app.getState()).toMatchObject({
+      ready: true,
+      canOpenGuest: false,
+      busy: false,
+      error: null,
+      backupOwnerId: 'guest',
+    });
+    expect(reconcileTracking).toHaveBeenCalledOnce();
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(mocks.photoRun).not.toHaveBeenCalled();
+    expect(mocks.auth.importGuest).not.toHaveBeenCalled();
+  });
+  it('hides paths from photo errors and allows another attempt', async () => {
+    await show(null);
+    const { attachPhoto } = await import('../src/services/photos');
+    vi.mocked(attachPhoto).mockRejectedValueOnce(nativeFailure);
+    await app.getState().addPhoto('v1', 'guest');
+    expect(app.getState().error).toBe(
+      '사진 첨부를 확인하지 못했습니다. 방문 내역과 기기 저장 공간을 확인해 주세요.',
+    );
+    expect(app.getState().busy).toBe(false);
+  });
+  it('keeps actionable account notices without exposing native errors', async () => {
+    await show(null);
+    const { AuthError } = await import('../src/services/authClient');
+    mocks.auth.check.mockRejectedValueOnce(new AuthError('다시 로그인해 주세요.', 401));
+    await app.getState().checkAccount();
+    expect(app.getState().error).toBe('다시 로그인해 주세요.');
+    mocks.auth.check.mockRejectedValueOnce(nativeFailure);
+    await app.getState().checkAccount();
+    expect(app.getState().error).toBe('작업을 완료하지 못했습니다. 다시 시도해 주세요.');
+  });
+});
+
 describe('visit backup app integration', () => {
+  it('blocks development input and reads only real visits in release mode', async () => {
+    vi.stubGlobal('__DEV__', false);
+    const repo = await show(null);
+    await app.getState().developmentVisit('A');
+    expect(repo.developmentVisit).not.toHaveBeenCalled();
+    expect(repo.snapshot).toHaveBeenCalledWith(false);
+    expect(repo.snapshot).not.toHaveBeenCalledWith(true);
+  });
+  it('does not apply a pending delete dialog to the same visit ID in another account', async () => {
+    const first = await show(accountA);
+    const fromDialog = app.getState();
+    const second = await show(accountB);
+    await fromDialog.deleteVisit('shared-visit', fromDialog.backupOwnerId, ['photo-A']);
+    expect(first.deleteVisit).not.toHaveBeenCalled();
+    expect(second.deleteVisit).not.toHaveBeenCalled();
+    expect(app.getState().error).toContain('계정');
+  });
   it('keeps guest and default account opt-out from starting automatic backup', async () => {
     await show(null);
     await app.getState().backupVisits(false);

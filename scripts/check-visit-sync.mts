@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createServer, type Server } from "node:http";
 import { advanceDwell } from "../travel_visit_tracker/src/domain/dwell.ts";
+import { groupRegionHistory } from "../travel_visit_tracker/src/domain/regionHistory.ts";
+import { RestoreCoordinator } from "../travel_visit_tracker/src/services/restore.ts";
+import { RestoreClient } from "../travel_visit_tracker/src/services/restoreSync.ts";
 import {
   AuthClient,
   sessionOwner,
@@ -197,12 +200,12 @@ try {
   session = c;
   repository = new Repository(connection, sessionOwner(c));
   await repository.activateOwner();
-  const confirmSyntheticVisit = async (startedAt: number) => {
+  const confirmSyntheticVisit = async (startedAt: number, target = repository) => {
     const id = randomUUID(),
       candidateId = randomUUID();
-    await repository.setRecording(true);
+    await target.setRecording(true);
     for (let offset = 0; offset <= 300000; offset += 60000) {
-      await repository.processObservation(
+      await target.processObservation(
         (previous) =>
           advanceDwell(
             previous,
@@ -222,6 +225,86 @@ try {
     }
     return id;
   };
+
+  // Two clients can record the same region before either has seen the other's visit.
+  // Arrival order must not determine which visit the region card displays first.
+  const owner = sessionOwner(b);
+  assert.ok(b.token);
+  const consent = { ownerId: owner, token: b.token };
+  const devices = ["early", "late"].map((name) => join(directory, name + ".sqlite"));
+  const openDevice = async (path: string) => {
+    const database = new DatabaseSync(path);
+    const repo = new Repository(adapter(database), owner);
+    try {
+      await repo.initialize({ id: "synthetic", version: "test", count: 1 }, [
+        { id: regionId, name: "합성 지역" },
+      ]);
+      if ((await repo.activeOwner()) !== owner) await repo.activateOwner();
+      const current = async (requested: string) => {
+        assert.equal(requested, owner);
+        return repo;
+      };
+      const sync = (send: typeof fetch = fetch) =>
+        new VisitSyncRunner(() => b, current, new VisitSyncClient(send, true)).run();
+      const noPhoto = async (): Promise<never> => {
+        throw Error("A visit-only restore must not touch photo files");
+      };
+      const restore = new RestoreCoordinator(
+        () => b, current, new RestoreClient(fetch, true), noPhoto, noPhoto,
+      );
+      const check = async (ids: string[]) => {
+        const result = await restore.run(consent);
+        assert.equal(result.ownerId, owner);
+        assert.equal(result.pending, 0);
+        assert.equal(result.paused, false);
+        const snapshot = await repo.snapshot(false);
+        const cards = groupRegionHistory(snapshot.visits, snapshot.photos);
+        assert.equal(cards.length, 1);
+        assert.equal(cards[0].regionId, regionId);
+        assert.deepEqual(cards[0].visits.map((v) => v.id), ids);
+        assert.equal(snapshot.pending, 0);
+        assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(), []);
+      };
+      return { repo, sync, check, close: () => database.close() };
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+  };
+  const early = await openDevice(devices[0]);
+  try {
+    const late = await openDevice(devices[1]);
+    const earlierId = await confirmSyntheticVisit(epoch, early.repo);
+    let laterId: string;
+    try {
+      laterId = await confirmSyntheticVisit(epoch + 86400000, late.repo);
+      assert.equal((await late.sync()).acknowledged, 1);
+      assert.equal((await early.sync()).acknowledged, 1);
+      await early.check([laterId, earlierId]);
+      await late.check([laterId, earlierId]);
+      await early.repo.deleteVisit(laterId, randomUUID(), epoch + 87000000, []);
+      await assert.rejects(early.sync(lostResponse), VisitConnectionError);
+      assert.equal((await early.repo.visitBackupState()).pendingVisits, 1);
+      await late.check([earlierId]);
+    } finally {
+      late.close();
+    }
+    assert.equal((await early.sync()).acknowledged, 1);
+    await early.check([earlierId]);
+    const reopened = await openDevice(devices[1]);
+    try {
+      await reopened.check([earlierId]);
+      const remote = (await read(b)).visits;
+      assert.equal(remote.length, 2);
+      assert.equal(remote.find((v: { id: string }) => v.id === laterId).deletedAt, epoch + 87000000);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    early.close();
+  }
+  console.log("PASS: two SQLite clients, one region card, reverse-order revisits, lost delete ACK, replay and reopen");
+
   const firstBackupVisit = await confirmSyntheticVisit(epoch + 1000000);
   const coordinatorPhoto = {
     id: randomUUID(),

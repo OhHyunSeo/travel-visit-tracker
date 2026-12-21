@@ -40,5 +40,15 @@ npm --prefix backend test
 )
 (
   cd travel_visit_tracker
-  npx --no-install expo export --platform android --platform ios --output-dir dist
+  # Local checks can leave an earlier export untouched by selecting a fresh directory.
+  output_dir=dist
+  if [[ -n "${VERIFY_EXPORT_DIR:-}" ]]; then
+    output_dir="$VERIFY_EXPORT_DIR"
+    if [[ -e "$output_dir" || -L "$output_dir" ]]; then
+      echo "VERIFY_EXPORT_DIR must name a new directory." >&2
+      exit 1
+    fi
+  fi
+  npx --no-install expo export --platform android --platform ios --output-dir "$output_dir"
+  node ../scripts/check-release-bundles.mjs "$output_dir"
 )

@@ -1,3 +1,4 @@
+import { UserFacingError } from '../domain/userFacingError';
 import { migrateSchema } from './migrations';
 import { RestoreRepository } from './restoreRepository';
 import { dwellPolicy } from '../domain/dwell';
@@ -34,6 +35,7 @@ const validTimestamp = (value: unknown): value is number =>
   Number.isFinite(value) &&
   value >= 0 &&
   value <= Number.MAX_SAFE_INTEGER;
+export type CollectorGuard = 'background' | (() => boolean);
 class StalePhotoOperationError extends Error {}
 type StoredPhotoFingerprint = {
   owner_id: string;
@@ -89,21 +91,28 @@ export class Repository {
     return `${this.ownerId}:${key}`;
   }
   async activeOwner(): Promise<string> {
-    return this.serialize(async () => {
-      const row = await this.db.first<{ value: string }>(
-        'SELECT value FROM settings WHERE key=?',
-        'active_owner',
-      );
-      if (!row) return 'guest';
-      const owner: unknown = JSON.parse(row.value);
-      if (typeof owner !== 'string' || !owner || owner.length > 400)
-        throw new Error('기록 계정을 확인할 수 없습니다.');
-      return owner;
-    });
+    return this.serialize(() => this.readActiveOwner());
+  }
+  // Call from the current transaction or serialized read, never queue behind itself.
+  private async readActiveOwner(): Promise<string> {
+    const row = await this.db.first<{ value: string }>(
+      'SELECT value FROM settings WHERE key=?',
+      'active_owner',
+    );
+    if (!row) return 'guest';
+    const owner: unknown = JSON.parse(row.value);
+    if (typeof owner !== 'string' || !owner || owner.length > 400)
+      throw new Error('기록 계정을 확인할 수 없습니다.');
+    return owner;
+  }
+  private async requireActiveOwner(): Promise<void> {
+    if ((await this.readActiveOwner()) !== this.ownerId)
+      throw new UserFacingError('계정이 바뀌었습니다. 방문 기록을 다시 열어 주세요.');
   }
   async activateOwner(): Promise<void> {
     await this.transaction(async () => {
       await this.writeSetting('recording', false);
+      await this.clearBackgroundStart();
       await this.writeSetting('status', 'off');
       await this.writeSetting('message', '계정을 바꿨습니다. 기록을 다시 켜 주세요.');
       await this.writeSetting('diagnostics', {
@@ -130,14 +139,14 @@ export class Repository {
     });
   }
   async importGuestRecords(): Promise<{ visits: number; photos: number }> {
-    if (this.ownerId === 'guest') throw new Error('먼저 로그인해 주세요.');
+    if (this.ownerId === 'guest') throw new UserFacingError('먼저 로그인해 주세요.');
     return this.transaction(async () => {
       const active = await this.db.first<{ value: string }>(
         'SELECT value FROM settings WHERE key=?',
         'active_owner',
       );
       if (!active || JSON.parse(active.value) !== this.ownerId)
-        throw new Error('현재 계정이 바뀌었습니다. 기록을 다시 확인해 주세요.');
+        throw new UserFacingError('현재 계정이 바뀌었습니다. 기록을 다시 확인해 주세요.');
       const visits = await this.db.first<{ count: number }>(
         "SELECT count(*) AS count FROM visits WHERE owner_id='guest' AND source='gps' AND deleted_at IS NULL",
       );
@@ -153,7 +162,7 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
         this.ownerId,
       );
       if (collision)
-        throw new Error(
+        throw new UserFacingError(
           '같은 식별자의 기록이 이미 있어 가져오기를 멈췄습니다. 양쪽 기록을 보존했습니다.',
         );
       await this.db.run(
@@ -169,11 +178,7 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
     });
   }
   private async requireActiveAccount(): Promise<void> {
-    const active = await this.db.first<{ value: string }>(
-      'SELECT value FROM settings WHERE key=?',
-      'active_owner',
-    );
-    if (this.ownerId === 'guest' || !active || JSON.parse(active.value) !== this.ownerId)
+    if (this.ownerId === 'guest' || (await this.readActiveOwner()) !== this.ownerId)
       throw new Error('현재 로그인한 계정의 전송 작업만 처리할 수 있습니다.');
   }
   async visitBackupState(): Promise<VisitBackupState> {
@@ -231,9 +236,9 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
     if (typeof enabled !== 'boolean') throw new Error('방문 백업 설정을 확인해 주세요.');
     await this.transaction(async () => {
       await this.requireActiveAccount();
-      if (!stillCurrent()) throw new Error('로그인 정보가 바뀌어 백업 설정을 보존했습니다.');
+      if (!stillCurrent()) throw new UserFacingError('로그인 정보가 바뀌어 백업 설정을 보존했습니다.');
       await this.writeSetting('visitBackupEnabled', enabled);
-      if (!stillCurrent()) throw new Error('로그인 정보가 바뀌어 백업 설정을 보존했습니다.');
+      if (!stillCurrent()) throw new UserFacingError('로그인 정보가 바뀌어 백업 설정을 보존했습니다.');
     });
   }
   async recordVisitBackupResult(
@@ -741,21 +746,52 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
       await this.db.exec('PRAGMA foreign_keys = ON;');
       await this.inTransaction(async () => {
         await migrateSchema(this.db);
-        await this.db.run(
-          'INSERT INTO region_packs(id,version,count) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,count=excluded.count',
-          pack.id,
-          pack.version,
-          pack.count,
-        );
-        for (const region of regions)
-          await this.db.run(
-            'INSERT INTO regions(id,pack_id,name) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',
-            region.id,
-            pack.id,
-            region.name,
-          );
+        await this.refreshBoundaryIndex(pack, regions);
       });
     });
+  }
+  private async refreshBoundaryIndex(
+    pack: { id: string; version: string; count: number },
+    regions: { id: string; name: string }[],
+  ) {
+    const incoming = new Map(regions.map((region) => [region.id, region.name]));
+    if (
+      !pack.id.trim() ||
+      !pack.version.trim() ||
+      !regions.length ||
+      pack.count !== regions.length ||
+      incoming.size !== regions.length ||
+      regions.some(({ id, name }) => !id.trim() || !name.trim())
+    )
+      throw new Error('경계 팩의 버전과 지역 목록을 확인할 수 없습니다.');
+
+    // The app currently ships one national catalog. A split or merger needs an explicit ID map.
+    const previous = await this.db.all<{ id: string; pack_id: string; name: string }>(
+      'SELECT id,pack_id,name FROM regions',
+    );
+    for (const row of previous) {
+      if (!incoming.has(row.id))
+        throw new Error('새 경계 팩에서 기존 지역을 찾을 수 없어 이전 기록을 보존했습니다.');
+      if (row.pack_id === pack.id && row.name === incoming.get(row.id)) incoming.delete(row.id);
+    }
+    const stored = await this.db.first<{ version: string; count: number }>(
+      'SELECT version,count FROM region_packs WHERE id=?',
+      pack.id,
+    );
+    if (stored?.version !== pack.version || stored.count !== pack.count)
+      await this.db.run(
+        'INSERT INTO region_packs(id,version,count) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,count=excluded.count',
+        pack.id,
+        pack.version,
+        pack.count,
+      );
+    for (const [id, name] of incoming)
+      await this.db.run(
+        'INSERT INTO regions(id,pack_id,name) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET pack_id=excluded.pack_id,name=excluded.name',
+        id,
+        pack.id,
+        name,
+      );
   }
   private async candidate(): Promise<Candidate | null> {
     return this.db.first<Candidate>(
@@ -796,33 +832,105 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
         recording: setting('recording', false),
         recordingMode: setting('recordingMode', 'foreground'),
         status: setting('status', 'off'),
-        message: setting('message', '기록을 켜고 새로운 지역을 채워 보세요'),
+        message: setting('message', '기록을 켜고 한 지역에 5분간 머물러 보세요.'),
         pending: pending?.count ?? 0,
         diagnostics: await this.diagnostics(),
       };
     });
   }
   async setRecording(enabled: boolean, mode: 'foreground' | 'background' = 'foreground') {
+    return this.changeRecording(enabled, mode);
+  }
+  async interruptRecording(reason: string) {
+    // Keep the selected recording mode so the user knows which option was interrupted.
+    return this.changeRecording(false, null, reason);
+  }
+  private async changeRecording(
+    enabled: boolean,
+    mode: 'foreground' | 'background' | null,
+    reason?: string,
+  ) {
     await this.transaction(async () => {
       if (await this.candidate())
         await this.rememberReset(
-          enabled
-            ? '기록 방식을 바꿔 체류 확인을 다시 시작합니다.'
-            : '자동 기록을 꺼 체류 확인을 중단했습니다.',
+          reason ??
+            (enabled
+              ? '기록 방식을 바꿔 체류 확인을 다시 시작합니다.'
+              : '자동 기록을 꺼 체류 확인을 중단했습니다.'),
           Date.now(),
         );
       await this.writeSetting('recording', enabled);
-      await this.writeSetting('status', enabled ? 'waiting' : 'off');
-      await this.writeSetting('recordingMode', mode);
+      await this.clearBackgroundStart();
+      await this.writeSetting('status', reason ? 'uncertain' : enabled ? 'waiting' : 'off');
+      if (mode) await this.writeSetting('recordingMode', mode);
       await this.writeSetting(
         'message',
-        enabled ? '위치를 기다리고 있습니다' : '자동 기록을 껐습니다',
+        reason ?? (enabled ? '위치를 기다리고 있습니다' : '자동 기록을 껐습니다'),
       );
       await this.db.run('DELETE FROM candidates WHERE owner_id=?', this.ownerId);
     });
   }
+  private async resetForNewCollector() {
+    if (!(await this.candidate())) return;
+    const message = '위치 수집이 다시 시작되어 새 위치부터 체류 시간을 셉니다.';
+    await this.rememberReset(message, Date.now());
+    await this.db.run('DELETE FROM candidates WHERE owner_id=?', this.ownerId);
+    await this.writeSetting('status', 'waiting');
+    await this.writeSetting('message', message);
+  }
+  async prepareForegroundCollector() {
+    await this.transaction(async () => {
+      // A missing key still permits a legacy collector until its diagnostics change.
+      // Explicitly close it before waiting for native shutdown.
+      await this.writeSetting('backgroundStartedAt', null);
+      await this.resetForNewCollector();
+    });
+  }
+  async prepareBackgroundCollector(running: boolean) {
+    await this.transaction(async () => {
+      if (running && (await this.backgroundStart()) !== null) return;
+      await this.resetForNewCollector();
+      await this.writeSetting('backgroundStartedAt', Date.now());
+    });
+  }
+  private async clearBackgroundStart() {
+    // Do not create a location setting just because an account was activated.
+    await this.db.run(
+      "UPDATE settings SET value='null' WHERE key=? AND value<>'null'",
+      this.settingKey('backgroundStartedAt'),
+    );
+  }
+  private async backgroundStart(): Promise<number | null> {
+    const rows = await this.db.all<{ key: string; value: string }>(
+      'SELECT key,value FROM settings WHERE key IN (?,?,?,?)',
+      'active_owner',
+      this.settingKey('recording'),
+      this.settingKey('recordingMode'),
+      this.settingKey('backgroundStartedAt'),
+    );
+    const settings = new Map<string, unknown>(
+      rows.map(({ key, value }) => [key, JSON.parse(value)]),
+    );
+    if (
+      (settings.has('active_owner') ? settings.get('active_owner') : 'guest') !== this.ownerId ||
+      settings.get(this.settingKey('recording')) !== true ||
+      settings.get(this.settingKey('recordingMode')) !== 'background'
+    )
+      return null;
+    const start = settings.get(this.settingKey('backgroundStartedAt'));
+    // An already running service from an older build has no start key. Explicit null means stopped.
+    if (start === undefined)
+      return (await this.diagnostics()).collectorMode === 'background' ? 0 : null;
+    return validTimestamp(start) ? start : null;
+  }
+  // Check the owner and the effective collector inside the same transaction as the write.
+  private async acceptsBackgroundEvent(at: number | undefined): Promise<boolean> {
+    const start = await this.backgroundStart();
+    return start !== null && validTimestamp(at) && at >= start;
+  }
   async setCollectorMode(mode: TrackingDiagnostics['collectorMode']) {
     await this.transaction(async () => {
+      if (mode !== 'background') await this.clearBackgroundStart();
       await this.writeSetting('diagnostics', {
         ...(await this.diagnostics()),
         collectorMode: mode,
@@ -835,9 +943,11 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
       await this.writeSetting('message', message);
     });
   }
-  async interruptCandidate(message: string, at = Date.now(), shouldProcess?: () => boolean) {
+  async interruptCandidate(message: string, at = Date.now(), collector?: CollectorGuard) {
     await this.transaction(async () => {
-      if (shouldProcess && !shouldProcess()) return;
+      if (collector === 'background') {
+        if (!(await this.acceptsBackgroundEvent(at))) return;
+      } else if (collector && !collector()) return;
       await this.rememberReset(message, at);
       await this.db.run('DELETE FROM candidates WHERE owner_id=?', this.ownerId);
       await this.writeSetting('status', 'uncertain');
@@ -866,15 +976,20 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
     },
     visitId: () => string,
     quality?: { timestamp: number; accuracy: number; receivedAt: number },
-    shouldProcess?: () => boolean,
+    collector?: CollectorGuard,
   ) {
     await this.transaction(async () => {
+      const shouldProcess = collector === 'background' ? undefined : collector;
       if (shouldProcess && !shouldProcess()) return;
-      const enabled = await this.db.first<{ value: string }>(
-        'SELECT value FROM settings WHERE key=?',
-        this.settingKey('recording'),
-      );
-      if (enabled?.value !== 'true') return;
+      if (collector === 'background') {
+        if (!(await this.acceptsBackgroundEvent(quality?.timestamp))) return;
+      } else {
+        const enabled = await this.db.first<{ value: string }>(
+          'SELECT value FROM settings WHERE key=?',
+          this.settingKey('recording'),
+        );
+        if (enabled?.value !== 'true') return;
+      }
       if (shouldProcess && !shouldProcess()) return;
       const previous = await this.candidate();
       const diagnostics = await this.diagnostics();
@@ -987,12 +1102,13 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
   }
   async addPhoto(photo: Photo) {
     await this.transaction(async () => {
+      await this.requireActiveOwner();
       const visit = await this.db.first<Visit>(
         'SELECT id,source FROM visits WHERE id=? AND owner_id=? AND deleted_at IS NULL',
         photo.visitId,
         this.ownerId,
       );
-      if (!visit) throw new Error('먼저 이 지역의 방문을 기록해 주세요.');
+      if (!visit) throw new UserFacingError('먼저 이 지역의 방문을 기록해 주세요.');
       await this.db.run(
         'INSERT INTO photos(id,owner_id,visit_id,uri,created_at) VALUES (?,?,?,?,?)',
         photo.id,
@@ -1005,8 +1121,14 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
         await this.enqueue(photo.id, 'photo', photo.id, 'upsert', photo, photo.createdAt);
     });
   }
-  async deleteVisit(id: string, operationId: string, now: number): Promise<string[]> {
+  async deleteVisit(
+    id: string,
+    operationId: string,
+    now: number,
+    expectedPhotoIds?: readonly string[],
+  ): Promise<string[]> {
     return this.transaction(async () => {
+      await this.requireActiveOwner();
       const visit = await this.db.first<{ source: string }>(
         'SELECT source FROM visits WHERE id=? AND owner_id=? AND deleted_at IS NULL',
         id,
@@ -1018,6 +1140,11 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
         id,
         this.ownerId,
       );
+      if (expectedPhotoIds !== undefined) {
+        const confirmed = new Set(expectedPhotoIds);
+        if (confirmed.size !== photos.length || photos.some((photo) => !confirmed.has(photo.id)))
+          throw new UserFacingError('연결된 사진이 바뀌었습니다. 방문 내역을 다시 확인해 주세요.');
+      }
       for (const photo of photos)
         await this.db.run(
           'DELETE FROM outbox WHERE owner_id=? AND entity_type=? AND entity_id=?',
@@ -1034,7 +1161,20 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
       );
       if (visit.source === 'gps')
         await this.enqueue(operationId, 'visit', id, 'delete', { id, deletedAt: now }, now);
-      return photos.map((p) => p.uri);
+      // Legacy absolute paths and current relative paths can point at the same copy.
+      // Check all owners, including photos retained under a remote deletion conflict.
+      const unused: string[] = [];
+      for (const uri of new Set(photos.map((photo) => photo.uri))) {
+        const suffix = '/visit-photos/' + uri.slice(uri.lastIndexOf('/') + 1);
+        const shared = await this.db.first(
+          "SELECT 1 FROM photos WHERE uri=? OR substr('/' || uri, -length(?))=? COLLATE NOCASE LIMIT 1",
+          uri,
+          suffix,
+          suffix,
+        );
+        if (!shared) unused.push(uri);
+      }
+      return unused;
     });
   }
 }

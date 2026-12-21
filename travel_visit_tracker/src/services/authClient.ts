@@ -1,6 +1,7 @@
+import { UserFacingError } from '../domain/userFacingError';
 export type Account = { id: number; email: string; username: string };
 export type Session = { apiUrl: string; user: Account; token: string | null };
-export class AuthError extends Error {
+export class AuthError extends UserFacingError {
   constructor(
     message: string,
     readonly status = 0,

@@ -40,7 +40,11 @@ final class SettingsEmbeddedFixture: @unchecked Sendable {
     else { throw Failure.material }
 
     let assets = try JSONDecoder().decode([String: Asset].self, from: Self.smallFile(resources, limit: 24 * 1024))
-    guard assets.count == 5, assets.allSatisfy({ path, asset in
+    let tiles = assets.filter { $0.value.contentType == "application/x-protobuf" }
+    guard !tiles.isEmpty, assets.count == tiles.count + 4, tiles.keys.allSatisfy({ path in
+      path.range(of: #"^/planet/[0-9]{8}_[0-9]{6}_pt/8/[0-9]{1,3}/[0-9]{1,3}\.pbf$"#,
+                 options: .regularExpression) == (path.startIndex..<path.endIndex)
+    }), assets.allSatisfy({ path, asset in
       path.range(of: #"^/[A-Za-z0-9/._@-]{1,143}$"#, options: .regularExpression) == (path.startIndex..<path.endIndex) &&
         ["application/x-protobuf", "image/png", "application/json"].contains(asset.contentType) &&
         !asset.body.isEmpty && asset.body.count <= 4096

@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
 import Constants from 'expo-constants';
+import { localAttachment } from './attachment.native';
 import { PhotoFileError, type PreparedPhotoFile } from './photoSync';
 import {
   snapshotRoot,
@@ -28,18 +29,11 @@ const digest = async (bytes: Uint8Array<ArrayBuffer>) =>
     (byte) => byte.toString(16).padStart(2, '0'),
   ).join('');
 
-// Only app attachments can be sent; a malformed queue must not read other local files.
 function attachment(uri: string): File {
-  const base = new Directory(Paths.document, 'visit-photos').uri.replace(/\/$/, '');
-  const name = uri.startsWith('visit-photos/')
-    ? uri.slice('visit-photos/'.length)
-    : uri.startsWith(`${base}/`)
-      ? uri.slice(base.length + 1)
-      : '';
-  if (!/^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|heic|webp)$/i.test(name))
-    throw new PhotoFileError('invalid');
-  if (/\.(heic|webp)$/i.test(name)) throw new PhotoFileError('unsupported');
-  return new File(Paths.document, 'visit-photos', name);
+  const file = localAttachment(uri);
+  if (!file) throw new PhotoFileError('invalid');
+  if (/\.(heic|webp)$/i.test(uri)) throw new PhotoFileError('unsupported');
+  return file;
 }
 
 export async function preparePhotoFile(

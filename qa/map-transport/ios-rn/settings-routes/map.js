@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Text } from 'react-native';
+import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Camera, Map } from '@maplibre/maplibre-react-native';
 import { getSavedBackgroundMap } from '../product-source/services/savedBackgroundMap.native';
+import { Button } from '../product-source/ui/Button';
 
 export default function OfflineMapTrial() {
+  const router = useRouter();
   const [state, setState] = useState({ text: '저장 지도 읽는 중' });
   useEffect(() => {
     let active = true;
@@ -26,6 +29,7 @@ export default function OfflineMapTrial() {
           <Camera initialViewState={{ center, zoom: saved.minZoom }} minZoom={saved.minZoom} maxZoom={saved.maxZoom} />
         </Map>
       )}
+      <Button secondary title="지도 설정으로 돌아가기" onPress={() => router.back()} />
     </SafeAreaView>
   );
 }

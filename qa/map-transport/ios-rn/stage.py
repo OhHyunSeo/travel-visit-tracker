@@ -8,7 +8,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
-from settings_fixture import stage_embedded_resources
+from settings_fixture import settings_region, stage_embedded_resources
 
 
 HERE = Path(__file__).resolve().parent
@@ -58,6 +58,7 @@ def stage(name, sdk, settings_catalog=None, embedded=False):
         stage_settings_module_provider(ios, app)
         shutil.copyfile(HERE / 'SettingsAppDelegate.swift', app / 'AppDelegate.swift')
         shutil.copyfile(HERE / 'SettingsEmbeddedFixture.swift', app / 'SettingsEmbeddedFixture.swift')
+        shutil.copyfile(HERE / 'SettingsArchive.swift', app / 'SettingsArchive.swift')
         if sdk == 'iphonesimulator':
             shutil.copyfile(HERE / 'SettingsUITests.swift', ios / 'SettingsUITests.swift')
         if embedded:
@@ -87,11 +88,12 @@ def stage(name, sdk, settings_catalog=None, embedded=False):
     if settings_catalog:
         info['CFBundleURLTypes'] = [{'CFBundleURLSchemes': [bundle]}]
         config['scheme'] = bundle
+        area = settings_region(json.loads(settings_catalog.read_bytes())['regions'][0]['regionId'])
+        config['extra'] = {'settingsRegion': area}
     if embedded:
         del info['NSLocalNetworkUsageDescription']
-    if embedded and sdk == 'iphonesimulator':
-        info['NSLocationWhenInUseUsageDescription'] = '전용 시뮬레이터에서 시험 위치를 받습니다.'
-        config['extra'] = {'settingsLocationTrial': True}
+        info['NSLocationWhenInUseUsageDescription'] = '화면을 켜 둔 동안 현재 지역에서 5분 체류하면 시험 방문을 기록합니다.'
+        config['extra']['settingsLocationTrial'] = sdk
     (app / 'Info.plist').write_bytes(plistlib.dumps(info))
     (target / 'app.json').write_text(json.dumps({'expo': config}))
     deps = json.loads((PRODUCT / 'package.json').read_text())['dependencies']

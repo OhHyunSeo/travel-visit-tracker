@@ -1,4 +1,4 @@
-import type { Visit } from './types';
+import type { Candidate, Visit } from './types';
 export const badgeDefinitions = [
   { id: 'first', threshold: 1, name: '첫 발자국', description: '첫 지역을 색칠했어요' },
   { id: 'ten', threshold: 10, name: '동네 탐험가', description: '10개 지역을 방문했어요' },
@@ -14,5 +14,54 @@ export function collectionStats(visits: Visit[], packRegionIds: Set<string>) {
     total: packRegionIds.size,
     percentage: packRegionIds.size ? (visited.size / packRegionIds.size) * 100 : 0,
     badges: badgeDefinitions.map((b) => ({ ...b, earned: visited.size >= b.threshold })),
+  };
+}
+
+export type LiveCollection = {
+  ownerId: string;
+  candidate: Candidate | null;
+  visited: ReadonlySet<string>;
+};
+
+// An increase in the collection alone can also come from restoring account data.
+export function newRegionReward(
+  previous: LiveCollection | null,
+  current: LiveCollection,
+  visits: readonly Visit[],
+) {
+  const before = previous?.candidate;
+  const now = current.candidate;
+  if (
+    !previous ||
+    !before ||
+    !now ||
+    previous.ownerId !== current.ownerId ||
+    before.confirmedAt !== null ||
+    now.confirmedAt === null ||
+    before.id !== now.id ||
+    before.regionId !== now.regionId ||
+    before.startedAt !== now.startedAt ||
+    previous.visited.has(now.regionId) ||
+    !current.visited.has(now.regionId)
+  )
+    return null;
+  const confirmed = visits.some(
+    (visit) =>
+      visit.source === 'gps' &&
+      visit.deletedAt === null &&
+      visit.sessionId === now.id &&
+      visit.regionId === now.regionId &&
+      visit.confirmedAt === now.confirmedAt &&
+      visit.startedAt === now.startedAt,
+  );
+  if (!confirmed) return null;
+  const badge = badgeDefinitions.find(
+    (entry) => previous.visited.size < entry.threshold && current.visited.size === entry.threshold,
+  );
+  return {
+    ownerId: current.ownerId,
+    sessionId: now.id,
+    regionId: now.regionId,
+    badge: badge?.name ?? null,
   };
 }

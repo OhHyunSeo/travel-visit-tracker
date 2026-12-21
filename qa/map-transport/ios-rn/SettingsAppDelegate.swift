@@ -33,6 +33,14 @@ final class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
     let ledgers = documents.appendingPathComponent("fixture-ledgers", isDirectory: true)
     let launch = documents.appendingPathComponent("settings-launch.json")
     do {
+      if Bundle.main.bundleIdentifier == "app.trippainting.rnmapdevicesettingsqa" {
+        let archiveID = environment["TP_SETTINGS_ARCHIVE_ID"]
+        guard archiveID == nil || mode == "embedded-online",
+              let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return false }
+        let cache = support.appendingPathComponent("app.trippainting.rnmapdevicesettingsqa/.mapbox")
+        try SettingsArchive.prepare(documents: documents, cache: cache, archiveID: archiveID)
+      }
       try FileManager.default.createDirectory(at: ledgers, withIntermediateDirectories: true)
       TripPaintingMapBootstrap.setOfflineMapRequestsBlocked(true)
       guard TripPaintingMapBootstrap.configure(), TripPaintingMapBootstrap.isCacheOnly(),
@@ -104,6 +112,9 @@ final class TrialScene: UIResponder, UIWindowSceneDelegate {
       return
     }
     delegate.window = window
+    if ProcessInfo.processInfo.environment["TP_SETTINGS_MODE"] == "embedded-offline" {
+      UIApplication.shared.isIdleTimerDisabled = true
+    }
     factory.startReactNative(withModuleName: delegate.reactNativeFactoryModuleName, in: window, launchOptions: nil)
   }
 }

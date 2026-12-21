@@ -32,12 +32,16 @@ const packBounds = regions.reduce<[number, number, number, number]>(
 const cameraPadding = { top: 24, right: 24, bottom: 24, left: 24 };
 export const RegionMap = memo(function RegionMap({
   visited,
+  pendingId,
+  highlightedId,
   selected,
   onSelect,
   background,
   onBackgroundError,
 }: {
   visited: Set<string>;
+  pendingId?: string;
+  highlightedId?: string;
   selected: string | null;
   onSelect(id: string): void;
   background?: SavedBackgroundMap;
@@ -64,11 +68,13 @@ export const RegionMap = memo(function RegionMap({
         properties: {
           ...region.feature.properties,
           visited: visited.has(region.id),
+          pending: region.id === pendingId,
+          highlighted: region.id === highlightedId,
           selected: region.id === selected,
         },
       })),
     }),
-    [visited, selected],
+    [visited, selected, pendingId, highlightedId],
   );
   return (
     <Map
@@ -103,18 +109,54 @@ export const RegionMap = memo(function RegionMap({
           id="region-fill"
           type="fill"
           paint={{
-            'fill-color': ['case', ['get', 'visited'], colors.mint, '#304a4a'],
+            'fill-color': [
+              'case',
+              ['get', 'visited'],
+              colors.mint,
+              ['get', 'pending'],
+              colors.amber,
+              '#304a4a',
+            ],
             'fill-opacity': background
-              ? ['case', ['get', 'selected'], 0.45, ['get', 'visited'], 0.35, 0.08]
-              : ['case', ['get', 'selected'], 1, 0.72],
+              ? [
+                  'case',
+                  ['get', 'highlighted'],
+                  0.6,
+                  ['get', 'selected'],
+                  0.45,
+                  ['get', 'visited'],
+                  0.35,
+                  ['get', 'pending'],
+                  0.35,
+                  0.08,
+                ]
+              : ['case', ['get', 'selected'], 1, ['get', 'highlighted'], 1, 0.72],
           }}
         />
         <Layer
           id="region-border"
           type="line"
           paint={{
-            'line-color': ['case', ['get', 'selected'], '#ffffff', '#527170'],
-            'line-width': ['case', ['get', 'selected'], 2.5, 0.7],
+            'line-color': [
+              'case',
+              ['get', 'selected'],
+              '#ffffff',
+              ['get', 'highlighted'],
+              '#ffffff',
+              ['get', 'pending'],
+              colors.amber,
+              '#527170',
+            ],
+            'line-width': [
+              'case',
+              ['get', 'selected'],
+              2.5,
+              ['get', 'highlighted'],
+              3,
+              ['get', 'pending'],
+              2,
+              0.7,
+            ],
           }}
         />
       </GeoJSONSource>

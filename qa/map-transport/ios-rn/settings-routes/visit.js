@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'expo-router';
-import { Image, Text } from 'react-native';
+import { AppState, Image, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { randomUUID } from 'expo-crypto';
+import { CryptoDigestAlgorithm, digest, randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { expo } from '../app.json';
 import { findRegion } from '../product-source/data/regions';
@@ -13,7 +13,8 @@ import { startTracking, stopTracking } from '../product-source/services/tracking
 import { getRepository } from '../product-source/storage/database';
 import { Button } from '../product-source/ui/Button';
 
-const regionId = 'gb:91817680B43621567480447';
+const { regionId, route } = expo.extra.settingsRegion;
+const deviceTrial = expo.extra.settingsLocationTrial === 'iphoneos';
 
 function writeLocationEvidence(name, evidence) {
   const file = new File(Paths.document, name);
@@ -48,33 +49,50 @@ async function observeSimulatorLocation(repository) {
   writeLocationEvidence('settings-location-observation.json', evidence);
 }
 
-async function recordVisitFromSimulator(repository, onCandidate) {
+async function recordNativeVisit(repository, onCandidate) {
   const start = Date.now();
+  const windowMs = dwellPolicy.dwellMs + 45_000;
+  // Allow a slow outdoor fix or one restart after a location gap on the device.
+  const latestStart = start + (deviceTrial ? 180_000 : 0);
+  let deadline = start + windowMs;
+  let candidateStart;
   let firstNewSampleAt;
   let evidence;
   await startTracking(false);
+  let interrupted = false;
+  const listener = AppState.addEventListener('change', state => {
+    if (state === 'background') interrupted = true;
+  });
   try {
-    while (!evidence && Date.now() - start < dwellPolicy.dwellMs + 45_000) {
+    while (!evidence && Date.now() < deadline) {
+      if (interrupted) throw new Error('화면을 벗어나 체류 시험이 중단됐습니다.');
       const { candidate, diagnostics, visits } = await repository.snapshot(false);
       if (visits.length !== 0) {
         const [visit] = visits;
         if (visits.length !== 1 || firstNewSampleAt === undefined || visit.regionId !== regionId ||
+            visit.startedAt !== candidateStart || visit.startedAt < start ||
             visit.confirmedAt - visit.startedAt < dwellPolicy.dwellMs) {
           throw new Error('위치 수집에서 방문이 예상과 다르게 저장됐습니다.');
         }
         evidence = { start, firstNewSampleAt, checkedAt: Date.now(),
           visitId: visit.id, startedAt: visit.startedAt, confirmedAt: visit.confirmedAt };
       } else {
-        if (firstNewSampleAt === undefined && candidate?.regionId === regionId &&
-            candidate.confirmedAt === null && diagnostics.collectorMode === 'foreground' &&
-            diagnostics.lastSampleAt >= start) {
-          firstNewSampleAt = diagnostics.lastSampleAt;
-          onCandidate();
+        if (candidate?.regionId === regionId && candidate.confirmedAt === null &&
+            diagnostics.collectorMode === 'foreground' && diagnostics.lastSampleAt >= start) {
+          if (candidate.startedAt !== candidateStart) {
+            candidateStart = candidate.startedAt;
+            firstNewSampleAt = diagnostics.lastSampleAt;
+            deadline = Math.min(candidateStart, latestStart) + windowMs;
+          }
+          onCandidate(Math.floor((candidate.lastObservedAt - candidate.startedAt) / 1000));
+        } else {
+          onCandidate(null);
         }
         await new Promise(resolve => setTimeout(resolve, 500));
       }
     }
   } finally {
+    listener.remove();
     await stopTracking();
   }
   const after = await repository.snapshot(false);
@@ -84,9 +102,19 @@ async function recordVisitFromSimulator(repository, onCandidate) {
   writeLocationEvidence('settings-native-dwell.json', evidence);
 }
 
+async function recordPhotoProof(photo) {
+  const launch = JSON.parse(await new File(Paths.document, 'settings-launch.json').text());
+  const bytes = await new File(resolvePhotoUri(photo.uri)).bytes();
+  const hash = await digest(CryptoDigestAlgorithm.SHA256, bytes);
+  const sha256 = Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join('');
+  writeLocationEvidence('settings-photo-proof.json', {
+    pid: launch.pid, photoId: photo.id, bytes: bytes.length, sha256,
+  });
+}
+
 async function replayVisit(repository) {
   const startedAt = Date.now() - 360_000;
-  const inside = [128.5918, 38.2045];
+  const [inside] = route;
   const outside = [130, 38];
   if (findRegion(...inside)?.id !== regionId || findRegion(...outside)) {
     throw new Error('시험 좌표와 경계가 일치하지 않습니다.');
@@ -130,7 +158,8 @@ export default function OfflineVisitTrial() {
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [locationObserved, setLocationObserved] = useState(false);
-  const [dwellCandidate, setDwellCandidate] = useState(false);
+  const [dwellSeconds, setDwellSeconds] = useState(null);
+  const [recording, setRecording] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -157,23 +186,44 @@ export default function OfflineVisitTrial() {
 
   const visit = snapshot?.visits[0];
   const photo = snapshot?.photos.find(entry => entry.visitId === visit?.id);
+  async function record(repository) {
+    setRecording(true);
+    setDwellSeconds(null);
+    try {
+      await recordNativeVisit(repository, setDwellSeconds);
+    } finally {
+      setRecording(false);
+    }
+  }
+
+  async function photoLoaded() {
+    try {
+      if (deviceTrial) await recordPhotoProof(photo);
+      setLoaded(true);
+    } catch {
+      setError('시험 사진의 파일 확인에 실패했습니다.');
+    }
+  }
+
   return (
     <SafeAreaView style={{ flex: 1, padding: 16, gap: 12 }}>
       <Text>오프라인 방문 기록</Text>
       {error ? <Text testID="offline-visit-error">{error}</Text> : null}
-      {snapshot && !visit && <Button title="합성 위치로 방문 기록" disabled={busy}
-        onPress={() => void perform(replayVisit)} />}
       {expo.extra?.settingsLocationTrial && snapshot && !visit &&
-        <Button title="실제 시간으로 방문 기록" disabled={busy} onPress={() => void perform(repository =>
-          recordVisitFromSimulator(repository, () => setDwellCandidate(true)))} />}
-      {dwellCandidate && !visit && <Text>속초시 체류 후보 확인됨</Text>}
+        <Button title={deviceTrial ? '현재 위치로 5분 방문 기록' : '실제 시간으로 방문 기록'}
+          disabled={busy} onPress={() => void perform(record)} />}
+      {snapshot && !visit && !recording && <Button title="합성 위치로 방문 기록" disabled={busy}
+        onPress={() => void perform(replayVisit)} />}
+      {recording && dwellSeconds === null && <Text>선택 지역의 정확한 위치를 기다리는 중</Text>}
+      {recording && dwellSeconds !== null && <Text>선택 지역 체류 후보 확인됨</Text>}
+      {recording && deviceTrial && dwellSeconds !== null && <Text>체류 {dwellSeconds}초 / 300초</Text>}
       {visit && <Text>시험 방문 한 건 저장됨</Text>}
       {visit && !photo && <Button title="시험 사진 첨부" disabled={busy}
         onPress={() => void perform(() => attachPhoto(visit.id))} />}
       {photo && <Image source={{ uri: resolvePhotoUri(photo.uri) }} style={{ width: 96, height: 96 }}
-        onLoad={() => setLoaded(true)} />}
+        onLoad={() => void photoLoaded()} />}
       {loaded && <Text>저장된 시험 사진 표시됨</Text>}
-      {expo.extra?.settingsLocationTrial && photo && <Button title="시뮬레이터 위치 받기" disabled={busy || locationObserved}
+      {expo.extra?.settingsLocationTrial === 'iphonesimulator' && photo && <Button title="시뮬레이터 위치 받기" disabled={busy || locationObserved}
         onPress={() => void perform(async repository => {
           await observeSimulatorLocation(repository);
           setLocationObserved(true);

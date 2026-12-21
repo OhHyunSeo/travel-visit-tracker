@@ -2,11 +2,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Repository, type SqlConnection } from '../src/storage/repository';
 import { advanceDwell } from '../src/domain/dwell';
-import { collectionStats } from '../src/domain/collection';
+import { collectionStats, newRegionReward } from '../src/domain/collection';
 import type { Candidate } from '../src/domain/types';
+import { regionPack, regions as bundledRegions } from '../src/data/regions';
+import { sessionOwner } from '../src/services/authClient';
+import { SavedLoginUnavailable, SessionManager } from '../src/services/sessionManager';
 
 let db: DatabaseSync, directory: string, repository: Repository, connection: SqlConnection;
 function adapter(database: DatabaseSync): SqlConnection {
@@ -55,6 +58,7 @@ async function observe(
   delta: number,
   { accuracy = 10, regionId = 'A', receivedAt = initial + delta } = {},
   target = repository,
+  collector?: 'background',
 ) {
   const timestamp = initial + delta;
   await target.processObservation(
@@ -74,6 +78,7 @@ async function observe(
       ),
     () => `visit-${delta}`,
     { timestamp, accuracy, receivedAt },
+    collector,
   );
 }
 beforeEach(async () => {
@@ -87,7 +92,148 @@ afterEach(() => {
   db.close();
   rmSync(directory, { recursive: true, force: true });
 });
+describe('bundled boundary pack refresh', () => {
+  const next = { ...pack, id: 'next-pack', version: 'v2' };
+  const renamed = [regions[1], { id: 'A', name: '새 이름' }];
+  function stored() {
+    return Object.fromEntries(
+      ['region_packs', 'regions', 'visits', 'photos', 'outbox', 'candidates', 'settings'].map(
+        (table) => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()],
+      ),
+    );
+  }
+  async function seed() {
+    await record();
+    await repository.addPhoto({
+      id: 'photo',
+      visitId: 'session-A-visit',
+      uri: 'file:///synthetic.png',
+      createdAt: initial + 400000,
+    });
+    await record(new Repository(connection, 'account:example'), 'session-B', 'B');
+  }
+  it('keeps visits, photos, pending work and candidates when the pack ID and names change', async () => {
+    await seed();
+    const before = stored();
+    await repository.initialize(next, renamed);
+    db.close();
+    db = new DatabaseSync(join(directory, 'data.sqlite'));
+    const after = stored();
+    expect(after.regions).toEqual([
+      { id: 'A', pack_id: next.id, name: '새 이름' },
+      { id: 'B', pack_id: next.id, name: '지역 B' },
+    ]);
+    for (const table of ['visits', 'photos', 'outbox', 'candidates', 'settings'])
+      expect(after[table]).toEqual(before[table]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    const guest = await new Repository(adapter(db)).snapshot(false);
+    expect(guest.photos[0].visitId).toBe(guest.visits[0].id);
+    expect(collectionStats(guest.visits, new Set(renamed.map((r) => r.id))).count).toBe(1);
+  });
+  it.each([
+    ['incorrect count', next, [regions[0]]],
+    ['duplicate ID', next, [regions[0], regions[0]]],
+    ['missing ID', next, [regions[0], { id: 'C', name: '지역 B' }]],
+    ['empty name', next, [regions[0], { id: 'B', name: '  ' }]],
+    ['empty version', { ...next, version: '' }, renamed],
+  ] as const)('rejects %s before replacing the installed index', async (_, proposed, rows) => {
+    await seed();
+    const before = stored();
+    await expect(repository.initialize(proposed, [...rows])).rejects.toThrow('경계');
+    expect(stored()).toEqual(before);
+  });
+  it('rolls back a partial write, then reopens the original pack and retries the new version', async () => {
+    await seed();
+    const before = stored();
+    db.exec(`CREATE TRIGGER reject_second BEFORE UPDATE ON regions WHEN NEW.id='A'
+        BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END`);
+    await expect(repository.initialize(next, renamed)).rejects.toThrow('synthetic storage failure');
+    db.close();
+    db = new DatabaseSync(join(directory, 'data.sqlite'));
+    expect(stored()).toEqual(before);
+    db.exec('DROP TRIGGER reject_second');
+    const reopened = new Repository(adapter(db));
+    await reopened.initialize(pack, regions);
+    expect(stored()).toEqual(before);
+    await reopened.initialize(next, renamed);
+    expect(stored().regions).toContainEqual({ id: 'A', name: '새 이름', pack_id: next.id });
+  });
+  it('does not rewrite an unchanged pack and updates just the changed row on a rename', async () => {
+    const run = vi.spyOn(connection, 'run');
+    await repository.initialize(pack, [...regions].reverse());
+    expect(run.mock.calls.filter(([sql]) => sql.startsWith('INSERT INTO region'))).toHaveLength(0);
+    await repository.initialize(pack, renamed);
+    expect(run.mock.calls.filter(([sql]) => sql.startsWith('INSERT INTO region'))).toHaveLength(1);
+    expect(stored().regions[0]).toEqual({ id: 'A', name: '새 이름', pack_id: pack.id });
+  });
+  it('opens the bundled Korean catalog twice without rewriting the 228 regions', async () => {
+    const path = join(directory, 'bundled.sqlite');
+    db.close();
+    db = new DatabaseSync(path);
+    await new Repository(adapter(db)).initialize(regionPack, bundledRegions);
+    expect(stored().regions).toHaveLength(228);
+    db.close();
+    db = new DatabaseSync(path);
+    const reopened = new Repository(adapter(db));
+    const writes = () => db.prepare('SELECT total_changes() AS writes').get()?.writes;
+    await reopened.initialize(regionPack, bundledRegions);
+    expect(writes()).toBe(0);
+    await reopened.initialize({ ...regionPack, version: 'next' }, bundledRegions);
+    expect(writes()).toBe(1);
+    expect(stored().region_packs).toEqual([{ id: regionPack.id, version: 'next', count: 228 }]);
+  });
+});
 describe('persistent visits, candidate, photos and outbox', () => {
+  it('checks the background time and owner inside the write transaction after reopening SQLite', async () => {
+    await repository.setRecording(true, 'background');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(initial);
+    try {
+      await repository.prepareBackgroundCollector(false);
+    } finally {
+      clock.mockRestore();
+    }
+    await repository.setCollectorMode('background');
+    db.close();
+    db = new DatabaseSync(join(directory, 'data.sqlite'));
+    connection = adapter(db);
+    const reopened = new Repository(connection);
+    await reopened.prepareBackgroundCollector(true);
+    await observe(-1, {}, reopened, 'background');
+    expect((await reopened.snapshot(false)).candidate).toBeNull();
+    await observe(0, {}, reopened, 'background');
+    const before = await reopened.snapshot(false);
+    expect(before.candidate?.startedAt).toBe(initial);
+    const account = new Repository(connection, 'account:test');
+    await Promise.all([account.activateOwner(), observe(10, {}, reopened, 'background')]);
+    await reopened.interruptCandidate('late error', initial + 10, 'background');
+    expect(await reopened.snapshot(false)).toEqual(before);
+    expect((await account.snapshot(false)).candidate).toBeNull();
+  });
+  it('keeps an already-running legacy service only until that collector stops', async () => {
+    await repository.setRecording(true, 'background');
+    await repository.setCollectorMode('background');
+    await connection.run('DELETE FROM settings WHERE key=?', 'guest:backgroundStartedAt');
+    await observe(0, {}, repository, 'background');
+    expect((await repository.snapshot(false)).candidate?.startedAt).toBe(initial);
+    await repository.setCollectorMode('off');
+    const stopped = await repository.snapshot(false);
+    await observe(100, {}, repository, 'background');
+    expect(await repository.snapshot(false)).toEqual(stopped);
+  });
+  it('rejects a late legacy background fix while switching to foreground collection', async () => {
+    await repository.setRecording(true, 'background');
+    await repository.setCollectorMode('background');
+    await connection.run('DELETE FROM settings WHERE key=?', 'guest:backgroundStartedAt');
+    await observe(0, {}, repository, 'background');
+    await repository.prepareBackgroundCollector(true);
+    expect((await repository.snapshot(false)).candidate?.startedAt).toBe(initial);
+    await repository.prepareForegroundCollector();
+    const switching = await repository.snapshot(false);
+    expect(switching.candidate).toBeNull();
+    // Native shutdown and the next collector's diagnostics have not completed yet.
+    await observe(100, {}, repository, 'background');
+    expect(await repository.snapshot(false)).toEqual(switching);
+  });
   it('restores confirmed visits and pending work after closing the database', async () => {
     await record();
     db.close();
@@ -158,6 +304,7 @@ describe('persistent visits, candidate, photos and outbox', () => {
   it('isolates guest and account records, photos and work', async () => {
     await record();
     const account = new Repository(connection, 'account-B');
+    await account.activateOwner();
     expect((await account.snapshot(true)).visits).toHaveLength(0);
     expect((await account.snapshot(true)).pending).toBe(0);
     await expect(
@@ -294,9 +441,20 @@ describe('persistent visits, candidate, photos and outbox', () => {
   });
   it('excludes development visits from production snapshots and sync', async () => {
     await repository.developmentVisit('A', 'debug', initial);
-    expect((await repository.snapshot(true)).visits).toHaveLength(1);
-    expect((await repository.snapshot(false)).visits).toHaveLength(0);
-    expect((await repository.snapshot(true)).pending).toBe(0);
+    await repository.addPhoto({
+      id: 'demo',
+      visitId: 'debug',
+      createdAt: initial,
+      uri: 'visit-photos/demo.jpg',
+    });
+    const debug = await repository.snapshot(true);
+    expect(debug.visits).toHaveLength(1);
+    expect(debug.photos).toHaveLength(1);
+    expect(debug.pending).toBe(0);
+    const release = await repository.snapshot(false);
+    expect(release).toMatchObject({ visits: [], photos: [], pending: 0 });
+    expect(collectionStats(release.visits, new Set(['A'])).count).toBe(0);
+    expect(await repository.snapshot(true)).toEqual(debug);
   });
   it('rejects a database produced by a future migration', async () => {
     db.exec('PRAGMA user_version=99');
@@ -331,6 +489,38 @@ describe('candidate expiration', () => {
   });
 });
 describe('collection counts', () => {
+  it('earns a badge at the persisted GPS confirmation and never repeats it on refresh or revisit', async () => {
+    const read = async () => {
+      const { candidate, visits, status } = await repository.snapshot(false);
+      const stats = collectionStats(visits, new Set(['A', 'B']));
+      return { candidate, visits, status, ownerId: repository.ownerId, ...stats };
+    };
+    await repository.setRecording(true);
+    for (let t = 0; t < 300000; t += 60000) await observe(t);
+    const waiting = await read();
+    expect(waiting.status).toBe('candidate');
+    expect(waiting.count).toBe(0);
+    await observe(300000);
+    const saved = await read();
+    expect(saved.status).toBe('confirmed');
+    expect(saved.count).toBe(1);
+    expect(newRegionReward(waiting, saved, saved.visits)?.badge).toBe('첫 발자국');
+    expect(newRegionReward(saved, await read(), saved.visits)).toBeNull();
+
+    // A long gap starts a new visit in the same district, even while recording stays on.
+    for (let t = 600000; t < 900000; t += 60000) await observe(t);
+    const again = await read();
+    expect(again.status).toBe('candidate');
+    await observe(900000);
+    const revisited = await read();
+    expect(revisited.visits).toHaveLength(2);
+    expect(revisited.count).toBe(1);
+    expect(newRegionReward(again, revisited, revisited.visits)).toBeNull();
+    await repository.deleteVisit(revisited.visits[0].id, 'delete-revisit', initial + 910000, []);
+    expect((await read()).count).toBe(1);
+    await repository.deleteVisit(revisited.visits[1].id, 'delete-first', initial + 920000, []);
+    expect((await read()).badges.every((badge) => !badge.earned)).toBe(true);
+  });
   it('counts unique active pack regions and one badge per threshold', async () => {
     await repository.developmentVisit('A', 'v1', initial);
     await repository.developmentVisit('A', 'v2', initial);
@@ -477,6 +667,60 @@ describe('local tracking diagnostics', () => {
 });
 
 describe('account scope and explicit guest transfer', () => {
+  it('preserves both owners and queued work through a release guest recovery and reopen', async () => {
+    const local = {
+      apiUrl: 'http://127.0.0.1:3001',
+      user: { id: 1, email: 'a@example.test', username: 'test' },
+      token: 'synthetic',
+    };
+    const account = new Repository(connection, sessionOwner(local));
+    for (const [repo, id] of [
+      [repository, 'guest'],
+      [account, 'account'],
+    ] as const) {
+      await repo.activateOwner();
+      await record(repo, id);
+      await repo.addPhoto({
+        id: id + '-photo',
+        visitId: id + '-visit',
+        uri: 'visit-photos/' + id + '.jpg',
+        createdAt: initial + 400000,
+      });
+      if (id === 'guest') await repo.setRecording(false);
+    }
+    const data = () =>
+      ['visits', 'photos', 'outbox'].map((table) =>
+        db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+      );
+    const stored = data();
+    expect(stored.map((rows) => rows.length)).toEqual([2, 2, 4]);
+    const credentials = { read: async () => JSON.stringify(local), write: vi.fn(), clear: vi.fn() };
+    const manager = new SessionManager(
+      credentials,
+      {
+        activeOwner: () => repository.activeOwner(),
+        activate: (owner) => new Repository(connection, owner).activateOwner(),
+        importGuest: vi.fn(),
+      },
+      () => account.setRecording(false),
+      false,
+      vi.fn(),
+    );
+    await expect(manager.restore()).rejects.toBeInstanceOf(SavedLoginUnavailable);
+    expect(await repository.activeOwner()).toBe(account.ownerId);
+    await manager.restore('guest');
+    expect(credentials.write).not.toHaveBeenCalled();
+    expect(credentials.clear).not.toHaveBeenCalled();
+    db.close();
+    db = new DatabaseSync(join(directory, 'data.sqlite'));
+    const guest = new Repository(adapter(db));
+    expect(await guest.activeOwner()).toBe('guest');
+    expect((await guest.snapshot(false)).photos.map((photo) => photo.id)).toEqual(['guest-photo']);
+    expect((await new Repository(adapter(db), account.ownerId).snapshot(false)).recording).toBe(
+      false,
+    );
+    expect(data()).toEqual(stored);
+  });
   it('keeps current guest recording when the active owner has never been changed', async () => {
     await record();
     expect(await repository.activeOwner()).toBe('guest');

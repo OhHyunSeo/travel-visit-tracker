@@ -6,6 +6,17 @@ import {
   sessionOwner,
   type Session,
 } from './authClient';
+
+export class SavedLoginUnavailable extends AuthError {
+  constructor() {
+    super(
+      '이 앱에서 저장된 로그인 정보를 사용할 수 없습니다. 다시 시도하거나 게스트로 열어 주세요.',
+    );
+  }
+}
+
+export type StartupMode = 'saved' | 'guest';
+
 export interface CredentialStore {
   read(): Promise<string | null>;
   write(value: string): Promise<void>;
@@ -23,6 +34,9 @@ export type IdentityStore = {
 export class SessionManager {
   private tail: Promise<unknown> = Promise.resolve();
   private state: SessionState = { session: null, status: 'guest' };
+  // Keep an unusable login out of the UI and all network clients. Guest recovery
+  // leaves it in secure storage until the user successfully signs in again.
+  private unusableLogin: string | null = null;
   constructor(
     private readonly storage: CredentialStore,
     private readonly identity: IdentityStore,
@@ -40,10 +54,25 @@ export class SessionManager {
     this.state = state;
     this.notify(state);
   }
-  restore(): Promise<void> {
+  restore(mode: StartupMode = 'saved'): Promise<void> {
     return this.exclusive(async () => {
       const saved = await this.storage.read();
-      const session = saved === null ? null : sessionFromJson(saved, this.development);
+      let session: Session | null = null;
+      if (mode === 'guest') {
+        if (saved === null || saved !== this.unusableLogin || this.state.session)
+          throw new AuthError('로그인 상태가 바뀌었습니다. 다시 시도해 주세요.');
+      } else {
+        this.unusableLogin = null;
+        if (saved !== null) {
+          try {
+            session = sessionFromJson(saved, this.development);
+          } catch (error) {
+            if (!(error instanceof AuthError)) throw error;
+            this.unusableLogin = saved;
+            throw new SavedLoginUnavailable();
+          }
+        }
+      }
       const owner = session ? sessionOwner(session) : 'guest';
       if ((await this.identity.activeOwner()) !== owner) {
         await this.pauseTracking();
@@ -53,7 +82,7 @@ export class SessionManager {
     });
   }
   private async replace(session: Session | null) {
-    const previous = this.state.session;
+    const previous = this.state.session ? JSON.stringify(this.state.session) : this.unusableLogin;
     await this.pauseTracking();
     if (session) await this.storage.write(JSON.stringify(session));
     else await this.storage.clear();
@@ -61,7 +90,7 @@ export class SessionManager {
       await this.identity.activate(session ? sessionOwner(session) : 'guest');
     } catch (error) {
       try {
-        if (previous) await this.storage.write(JSON.stringify(previous));
+        if (previous !== null) await this.storage.write(previous);
         else await this.storage.clear();
       } catch {
         throw new AuthError(
@@ -70,6 +99,7 @@ export class SessionManager {
       }
       throw error;
     }
+    this.unusableLogin = null;
     this.update({ session, status: session ? 'signed-in' : 'guest' });
   }
   signIn(apiUrl: string, email: string, password: string, username?: string): Promise<void> {

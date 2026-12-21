@@ -47,12 +47,13 @@ final class SettingsUITests: XCTestCase {
     tap(result, in: app)
   }
 
-  private func verifyProductMap(in app: XCUIApplication) {
+  private func verifyProductMap(in app: XCUIApplication) throws {
     tap("제품 지도 탭 열기", in: app)
     XCTAssertTrue(app.staticTexts["여행으로 채우는 지도"].waitForExistence(timeout: 15))
     let count = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "1 / ")).firstMatch
     XCTAssertTrue(count.waitForExistence(timeout: 10), "The product screen did not show one visited region")
-    selectRegion("Sokcho-si", result: "✓ Sokcho-si", in: app)
+    let region = try XCTUnwrap(ProcessInfo.processInfo.environment["TP_SETTINGS_REGION"])
+    selectRegion(region, result: "✓ " + region, in: app)
     XCTAssertTrue(app.staticTexts["방문한 지역"].waitForExistence(timeout: 10))
     capture("Product Boundary Before Toggle", in: app)
 
@@ -72,7 +73,8 @@ final class SettingsUITests: XCTestCase {
     tap("지도로 돌아가기", in: app)
     tap("저장 지도 보기", in: app)
     XCTAssertTrue(app.buttons["경계 지도만 보기"].waitForExistence(timeout: 10))
-    selectRegion("Jongno-gu", result: "종로구", in: app)
+    let outside = region == "종로구" ? "강남구" : "종로구"
+    selectRegion(outside, result: outside, in: app)
     XCTAssertTrue(app.staticTexts["아직 색칠하지 않은 지역"].waitForExistence(timeout: 10))
     XCTAssertTrue(app.buttons["저장 지도 보기"].waitForExistence(timeout: 10))
     capture("Product Outside Saved Region", in: app)
@@ -102,13 +104,41 @@ final class SettingsUITests: XCTestCase {
     app.terminate()
   }
 
+  func testInterrupted() throws {
+    let app = try launchTrial()
+    tap("배경 지도 다운로드 시작", in: app)
+    if ProcessInfo.processInfo.environment["TP_SETTINGS_TRUNCATE_TILE"] == "1" {
+      // MLNOfflinePackError suspends this transfer without waiting for user input.
+      XCTAssertTrue(app.buttons["배경 지도 이어받기"].waitForExistence(timeout: 25))
+      XCTAssertFalse(app.buttons["배경 지도 다운로드 중지"].exists)
+    } else {
+      XCTAssertTrue(app.staticTexts["map-download-delayed"].waitForExistence(timeout: 55))
+      tap("배경 지도 다운로드 중지", in: app)
+    }
+    XCTAssertFalse(app.staticTexts["배경 지도 저장이 완료됐습니다."].exists)
+    XCTAssertTrue(app.staticTexts["배경 지도 저장이 아직 완료되지 않았습니다."].waitForExistence(timeout: 15))
+    XCTAssertFalse(app.staticTexts["배경 지도 다운로드를 시작했습니다."].exists)
+    XCTAssertFalse(app.staticTexts["map-download-delayed"].exists)
+    app.terminate()
+  }
+
+  func testRetry() throws {
+    let app = try launchTrial()
+    XCTAssertTrue(app.staticTexts["배경 지도 저장이 아직 완료되지 않았습니다."].waitForExistence(timeout: 15))
+    let resume = "배경 지도 이어받기"
+    tap(app.buttons[resume].exists ? resume : "배경 지도 다운로드 시작", in: app)
+    XCTAssertTrue(app.staticTexts["배경 지도 저장이 완료됐습니다."].waitForExistence(timeout: 30))
+    XCTAssertFalse(app.staticTexts["map-download-delayed"].exists)
+    app.terminate()
+  }
+
   func testRecord() throws {
     let app = try launchTrial()
     tap("오프라인 방문 시험", in: app)
     let visit = app.staticTexts["시험 방문 한 건 저장됨"]
     if ProcessInfo.processInfo.environment["TP_SETTINGS_NATIVE_DWELL"] == "1" {
       tap("실제 시간으로 방문 기록", in: app)
-      XCTAssertTrue(app.staticTexts["속초시 체류 후보 확인됨"].waitForExistence(timeout: 25))
+      XCTAssertTrue(app.staticTexts["선택 지역 체류 후보 확인됨"].waitForExistence(timeout: 25))
       XCTAssertFalse(visit.exists, "A visit appeared when only a dwell candidate was expected")
       let error = app.staticTexts["offline-visit-error"]
       let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in visit.exists || error.exists }, object: nil)
@@ -153,7 +183,7 @@ final class SettingsUITests: XCTestCase {
       tap("지도 설정으로 돌아가기", in: app)
     }
     if ProcessInfo.processInfo.environment["TP_SETTINGS_PRODUCT_MAP"] == "1" {
-      verifyProductMap(in: app)
+      try verifyProductMap(in: app)
       return
     }
     tap("저장 지도 시험 표시", in: app)
@@ -162,6 +192,8 @@ final class SettingsUITests: XCTestCase {
     screenshot.name = "Saved Map After Offline Restart"
     screenshot.lifetime = .keepAlways
     add(screenshot)
+    tap("지도 설정으로 돌아가기", in: app)
+    XCTAssertTrue(app.buttons["오프라인 방문 시험"].waitForExistence(timeout: 10))
   }
 }
 

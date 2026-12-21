@@ -24,7 +24,7 @@ app.source_build_phase.files.to_a.each do |file|
 end
 group = project.main_group.find_subpath('TripPainting', false) || abort('Missing staged app group')
 files = %w[QAExpoModulesProvider.swift main.jsbundle]
-files += settings_flow ? %w[SettingsEmbeddedFixture.swift] : %w[TPRNBootstrap.m TPTransport.m TPHTTPExchange.m]
+files += settings_flow ? %w[SettingsEmbeddedFixture.swift SettingsArchive.swift] : %w[TPRNBootstrap.m TPTransport.m TPHTTPExchange.m]
 resources = %w[main.jsbundle SettingsFixture.der SettingsFixture.p12 SettingsFixtureResources.json]
 if File.file?(File.join(ios, 'TripPainting', 'SettingsFixtureResources.json'))
   files += resources.drop(1)

@@ -19,7 +19,7 @@ const b: Session = {
   user: { id: 2, email: 'b@example.test', username: 'Account B' },
   token: 'synthetic-b',
 };
-function harness(saved: Session | null = null, initialOwner = 'guest') {
+function harness(saved: Session | null = null, initialOwner = 'guest', development = true) {
   let value = saved ? JSON.stringify(saved) : null,
     owner = initialOwner;
   let state: SessionState = { session: null, status: 'guest' };
@@ -63,7 +63,7 @@ function harness(saved: Session | null = null, initialOwner = 'guest') {
     storage,
     identity,
     pause,
-    true,
+    development,
     (next) => {
       state = next;
     },
@@ -82,6 +82,53 @@ function harness(saved: Session | null = null, initialOwner = 'guest') {
   };
 }
 describe('secure session and local identity transitions', () => {
+  const local = { ...a, apiUrl: 'http://127.0.0.1:3001' };
+  it('can open guest records explicitly without connecting to a development server in release', async () => {
+    const h = harness(local, sessionOwner(local), false);
+    const original = h.value();
+    await expect(h.manager.restore()).rejects.toThrow('게스트');
+    expect(h.owner()).toBe(sessionOwner(local));
+    expect(h.calls).toEqual([]);
+    await h.manager.restore('guest');
+    await h.manager.check();
+    expect(h.calls).toEqual(['pause', 'activate']);
+    expect(h.state()).toEqual({ status: 'guest', session: null });
+    expect(h.owner()).toBe('guest');
+    expect(h.value()).toBe(original);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.identity.importGuest).not.toHaveBeenCalled();
+  });
+  it('does not open a guest view after a temporary secure storage failure', async () => {
+    const h = harness(a, sessionOwner(a), false);
+    h.storage.read.mockRejectedValueOnce(new Error('device locked'));
+    await expect(h.manager.restore()).rejects.toThrow('device locked');
+    await expect(h.manager.restore('guest')).rejects.toThrow();
+    expect(h.calls).toEqual([]);
+    await h.manager.restore();
+    expect(h.state().session).toEqual(a);
+  });
+  it('discards a stale guest choice if the saved login has changed', async () => {
+    const h = harness(local, sessionOwner(local), false);
+    await expect(h.manager.restore()).rejects.toThrow();
+    await h.storage.write(JSON.stringify(b));
+    await expect(h.manager.restore('guest')).rejects.toThrow();
+    expect(h.pause).not.toHaveBeenCalled();
+    expect(h.identity.activate).not.toHaveBeenCalled();
+    expect(h.value()).toBe(JSON.stringify(b));
+  });
+  it('preserves an unreadable login if activation after guest recovery fails', async () => {
+    const h = harness(a, sessionOwner(a), false);
+    await h.storage.write('bad json');
+    await expect(h.manager.restore()).rejects.toThrow('게스트');
+    await h.manager.restore('guest');
+    h.identity.activate.mockRejectedValueOnce(new Error('busy'));
+    await expect(h.manager.signIn(b.apiUrl, b.user.email, 'password-123')).rejects.toThrow('busy');
+    expect(h.value()).toBe('bad json');
+    expect(h.owner()).toBe('guest');
+    expect(h.state().session).toBeNull();
+    await h.manager.signIn(b.apiUrl, b.user.email, 'password-123');
+    expect(h.owner()).toBe(sessionOwner(b));
+  });
   it('keeps guest records untouched until explicit login/import and never stores the password', async () => {
     const h = harness();
     await h.manager.restore();
