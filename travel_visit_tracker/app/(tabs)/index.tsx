@@ -278,10 +278,24 @@ export default function MapScreen() {
           </View>
         )}
       </ScrollView>
-      <Modal visible={searching} animationType="slide" onRequestClose={() => search(false)}>
-        <SafeAreaView style={styles.screen}>
-          <View style={styles.content}>
-            <Text style={styles.heading}>지역 찾기</Text>
+      <Modal
+        visible={searching}
+        animationType="slide"
+        supportedOrientations={['portrait', 'landscape']}
+        onRequestClose={() => search(false)}
+      >
+        <SafeAreaView style={styles.screen} onAccessibilityEscape={() => search(false)}>
+          <View style={[styles.row, { paddingHorizontal: 20, paddingVertical: 8 }]}>
+            <Text style={[styles.heading, { flex: 1 }]} accessibilityRole="header">
+              지역 찾기
+            </Text>
+            <Button title="닫기" secondary onPress={() => search(false)} />
+          </View>
+          <ScrollView
+            automaticallyAdjustKeyboardInsets
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={[styles.content, { paddingTop: 4 }]}
+          >
             <TextInput
               accessibilityLabel="지역 이름"
               placeholder="강남구 또는 Gangnam-gu"
@@ -290,9 +304,6 @@ export default function MapScreen() {
               onChangeText={setQuery}
               style={[styles.text, styles.card]}
             />
-            <Button title="닫기" secondary onPress={() => search(false)} />
-          </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
             {filtered.map((r) => (
               <Button
                 key={r.id}

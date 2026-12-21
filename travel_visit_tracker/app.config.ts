@@ -5,7 +5,7 @@ const config: ExpoConfig = {
   slug: 'trip-painting',
   version: '0.1.0',
   scheme: 'trippainting',
-  orientation: 'portrait',
+  orientation: 'default',
   userInterfaceStyle: 'dark',
   icon: './assets/icon.png',
   ios: {

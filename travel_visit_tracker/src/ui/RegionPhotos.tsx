@@ -79,7 +79,12 @@ export function RegionPhotos({
         )}
       />
       {selected && (
-        <Modal visible animationType="fade" onRequestClose={close}>
+        <Modal
+          visible
+          animationType="fade"
+          supportedOrientations={['portrait', 'landscape']}
+          onRequestClose={close}
+        >
           <SafeAreaView
             style={styles.screen}
             accessibilityViewIsModal
