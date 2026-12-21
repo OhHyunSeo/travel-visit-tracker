@@ -419,7 +419,8 @@ def capture_recovery(key_path, apk, relay, java, identity, destination, expected
             from offline_visit_photo_trial import run_offline_visit_photo
             write_capture(destination / 'initial-offline-map.json', json.dumps(result, sort_keys=True).encode())
             result['offlineVisitPhoto'] = run_offline_visit_photo(
-                key_path, command, destination / 'visit-photo', destination, port, expected_hash, pid)
+                key_path, command, destination / 'visit-photo', destination, port, expected_hash, pid,
+                require_system_picker=offline_visit_photo == 'system')
     return result
 
 

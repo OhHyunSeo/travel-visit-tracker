@@ -257,7 +257,8 @@ if __name__ == '__main__':
                         help='Verify product pack recovery in the separate React Native fixture')
     parser.add_argument('--rn-reopen', action='store_true', help='Reopen the recovered React Native pack with its server closed')
     parser.add_argument('--rn-airplane-mode', action='store_true', help='Disable guest radios before reopening the two-row product tab')
-    parser.add_argument('--rn-offline-visit-photo', action='store_true', help='Run the five-minute visit and photo continuation in the isolated guest')
+    parser.add_argument('--rn-offline-visit-photo', nargs='?', const='allow-fixture', choices=('allow-fixture', 'system'),
+                        help='Run the isolated visit/photo trial; system requires the Android picker')
     parser.add_argument('--rn-product-map', action='store_true', help='Display and switch the saved background in the product React Native map')
     parser.add_argument('--rn-product-tab', action='store_true', help='Use the real product map-tab route and buttons')
     parser.add_argument('--rn-source-bounds', action='store_true', help='Read the active renderer source bounds during product tab switches')

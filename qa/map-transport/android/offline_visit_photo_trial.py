@@ -18,7 +18,7 @@ from product_map_trial import UI_LIMIT, capture_product_map
 from rn_recovery import (ACTIVITY, capture_app_report, capture_guest_network, capture_saved_files,
                          guest_is_in_airplane_mode, require_server_closed, rn_report, saved_pack,
                          verify_captured_bounds, verify_saved_style)
-from verify_device_capture import LOG_LIMIT, read_bounded
+from verify_device_capture import LOG_LIMIT, PNG_LIMIT, read_bounded
 
 
 REGION = 'gb:91817680B50485812736392'
@@ -57,22 +57,36 @@ def write_fixture_photo(key):
     if not uploaded.startswith(sha256(PHOTO).hexdigest().encode() + b' '):
         raise ValueError('The synthetic photo bytes did not reach the isolated app')
 
+def photo_row_id(output, pending):
+    name = re.escape(FIXTURE_PHOTO)
+    match = re.fullmatch(
+        rf'Row: 0 _id=([1-9]\d*), _display_name={name}, mime_type=image/png, is_pending={pending}',
+        output.decode('ascii', errors='replace').strip(),
+    )
+    return match.group(1) if match else None
 
 
 def stage_photo(command, destination):
     collection = 'content://media/external_primary/images/media'
+    query_args = ('content', 'query', '--uri', collection,
+                  '--projection', '_id:_display_name:mime_type:is_pending',
+                  '--where', f"_display_name='{FIXTURE_PHOTO}'")
+    # The content CLI uses an escaped colon inside the Bundle key.
+    pending_key = r'android\:query-arg-match-pending'
+    before = command(4096, 'shell', *query_args, '--extra', f'{pending_key}:i:1')
+    write_capture(destination / 'media-before-insert.log', before)
+    if before.strip() != b'No result found.':
+        return False
     insert = command(4096, 'shell', 'content', 'insert', '--uri', collection,
                      '--bind', f'_display_name:s:{FIXTURE_PHOTO}', '--bind', 'mime_type:s:image/png',
                      '--bind', 'relative_path:s:Pictures/', '--bind', 'is_pending:i:1')
     write_capture(destination / 'media-insert.log', insert)
-    query_args = ('content', 'query', '--uri', collection, '--projection', '_id:_display_name',
-                  '--where', f"_display_name='{FIXTURE_PHOTO}'")
-    query = command(4096, 'shell', *query_args)
-    write_capture(destination / 'media-query.log', query)
-    ids = re.findall(rb'_id=(\d+), _display_name=trip-offline-qa.png', query)
-    if len(ids) != 1:
+    pending = command(4096, 'shell', *query_args, '--extra', f'{pending_key}:i:3')
+    write_capture(destination / 'media-pending-query.log', pending)
+    row_id = photo_row_id(pending, 1)
+    if row_id is None:
         return False
-    item = collection + '/' + ids[0].decode()
+    item = collection + '/' + row_id
     # Pipe the already verified owned file locally so the Android provider receives EOF.
     copied = command(4096, 'shell', 'sh', '-c',
         f'run-as {RN_FIXTURE_PACKAGE} cat files/qa-offline-photo.png | content write --uri {item}')
@@ -82,15 +96,31 @@ def stage_photo(command, destination):
         return False
     update = command(4096, 'shell', 'content', 'update', '--uri', item, '--bind', 'is_pending:i:0')
     write_capture(destination / 'media-published.log', update)
-    return command(4096, 'exec-out', 'content', 'read', '--uri', item) == PHOTO
+    visible = command(4096, 'shell', *query_args)
+    write_capture(destination / 'media-visible-query.log', visible)
+    return (photo_row_id(visible, 0) == row_id
+            and command(4096, 'exec-out', 'content', 'read', '--uri', item) == PHOTO)
 
 
 def choose_system_photo(command, destination):
     location = '/data/local/tmp/qa-offline-photo-picker.xml'
-    command(2048, 'shell', 'uiautomator', 'dump', location)
-    data = command(UI_LIMIT, 'exec-out', 'cat', location)
+    for attempt in range(4):
+        command(2048, 'shell', 'uiautomator', 'dump', location)
+        data = command(UI_LIMIT, 'exec-out', 'cat', location)
+        candidates = system_photo_locations(ElementTree.fromstring(data))
+        if len(candidates) == 1:
+            break
+        if attempt < 3:
+            time.sleep(.4)
     write_capture(destination / 'picker.xml', data)
-    root = ElementTree.fromstring(data)
+    write_capture(destination / 'picker.png', command(PNG_LIMIT, 'exec-out', 'screencap', '-p'))
+    if len(candidates) != 1:
+        raise ValueError('The system picker did not identify exactly one synthetic photo')
+    x, y = candidates.pop()
+    command(512, 'shell', 'input', 'tap', str(x), str(y))
+
+
+def system_photo_locations(root):
     candidates = set()
     for node in root.iter('node'):
         if not PICKER_PACKAGE.fullmatch(node.get('package', '')):
@@ -103,10 +133,17 @@ def choose_system_photo(command, destination):
             left, top, right, bottom = map(int, bounds.groups())
             if 0 <= left < right <= 720 and 0 <= top < bottom <= 1280:
                 candidates.add(((left + right) // 2, (top + bottom) // 2))
-    if len(candidates) != 1:
-        raise ValueError('The system picker did not identify exactly one synthetic photo')
-    x, y = candidates.pop()
-    command(512, 'shell', 'input', 'tap', str(x), str(y))
+    return candidates
+
+
+def matches_fixture_photo(raw):
+    with Image.open(BytesIO(raw)) as image, Image.open(BytesIO(PHOTO)) as reference:
+        if image.size != reference.size:
+            return False
+        rgb = image.convert('RGB')
+        return all(abs(actual - expected) <= 30
+                   for point in ((12, 12), (32, 32), (48, 48), (64, 64), (84, 84))
+                   for actual, expected in zip(rgb.getpixel(point), reference.getpixel(point)))
 
 
 def dwell_report(command, destination):
@@ -190,11 +227,13 @@ def snapshot(command, directory, pid):
     with Image.open(BytesIO(photo)) as image:
         image.verify()
     write_capture(directory / 'saved-photo.bin', photo)
+    if not matches_fixture_photo(photo):
+        raise ValueError('The attached image did not match the synthetic photo')
     saved['photoSha256'] = sha256(photo).hexdigest()
     return saved
 
 
-def run_offline_visit_photo(key, command, directory, original, port, expected_hash, first_pid):
+def run_offline_visit_photo(key, command, directory, original, port, expected_hash, first_pid, *, require_system_picker=False):
     directory.mkdir(mode=0o700)
     initial = directory / 'before-restart'
     restored = directory / 'after-restart'
@@ -210,6 +249,8 @@ def run_offline_visit_photo(key, command, directory, original, port, expected_ha
         write_capture(directory / 'media-fixture-error.txt', str(error).encode()[:2048])
         native_picker = False
     if not native_picker:
+        if require_system_picker:
+            raise ValueError('The synthetic PNG did not pass MediaStore publication and byte verification')
         mark(command, 'qa-direct-photo-selection')
 
     initial_pid = capture_app_report(command, initial, reopening=True, product_tab=True, row_tiles=True)
@@ -221,6 +262,8 @@ def run_offline_visit_photo(key, command, directory, original, port, expected_ha
             choose_system_photo(command, initial)
         except (OSError, ValueError, ElementTree.ParseError) as error:
             write_capture(initial / 'picker-error.txt', str(error).encode()[:2048])
+            if require_system_picker:
+                raise ValueError('The required Android system picker selection failed') from error
             command(512, 'shell', 'input', 'keyevent', 'KEYCODE_BACK')
             mark(command, 'qa-direct-photo-selection')
             region = capture_ui(command, initial, 'photo-fallback', lambda tree: contains(tree, PHOTO_TITLE))
