@@ -1,6 +1,6 @@
 import { UserFacingError } from '../domain/userFacingError';
 import * as Location from 'expo-location';
-import { PermissionsAndroid, Platform, type AppStateStatus } from 'react-native';
+import { AppState, PermissionsAndroid, Platform, type AppStateStatus } from 'react-native';
 import { getRepository } from '../storage/database';
 import type { Repository } from '../storage/repository';
 import { LOCATION_TASK } from './locationTask';
@@ -8,7 +8,7 @@ import { saveObservations } from './observations';
 
 let foregroundSubscription: Location.LocationSubscription | null = null;
 let foregroundGeneration = 0;
-let mode: 'off' | 'foreground' | 'background' = 'off';
+let mode: 'off' | 'paused' | 'foreground' | 'background' = 'off';
 let transitioning: Promise<unknown> = Promise.resolve();
 const options: Location.LocationTaskOptions = {
   accuracy: Location.Accuracy.High,
@@ -77,6 +77,15 @@ async function stopIfUnavailable(repository: Repository) {
   return true;
 }
 
+async function pauseForeground() {
+  foregroundSubscription?.remove();
+  foregroundSubscription = null;
+  mode = 'paused';
+  const repository = await getRepository();
+  await repository.setCollectorMode('off');
+  await repository.interruptCandidate('앱이 화면 밖으로 나가 위치 기록이 일시 중단됐습니다.');
+}
+
 async function attachCollector(background: boolean) {
   if (background) {
     foregroundGeneration++;
@@ -101,7 +110,12 @@ async function attachCollector(background: boolean) {
     await (await getRepository()).prepareForegroundCollector();
     if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK))
       await Location.stopLocationUpdatesAsync(LOCATION_TASK);
-    const isCurrentCollector = () => generation === foregroundGeneration;
+    // The app may have left before this generation existed, e.g. during a permission prompt.
+    if (generation !== foregroundGeneration || AppState.currentState !== 'active')
+      return pauseForeground();
+    // A brief inactive overlay can keep an existing watch, but a background transition cannot.
+    const isCurrentCollector = () =>
+      generation === foregroundGeneration && AppState.currentState !== 'background';
     // Android can receive GPS fixes while airplane mode disables the network provider.
     const watchOptions =
       Platform.OS === 'android' ? { ...options, mayShowUserSettingsDialog: false } : options;
@@ -206,13 +220,23 @@ async function restoreCollector(
     );
     return;
   }
-  if (!useBackground && !(await repository.snapshot(__DEV__)).candidate)
+  if (mode === 'foreground' && !(await repository.snapshot(__DEV__)).candidate)
     await repository.setStatus(
       'waiting',
       target === 'fallback'
         ? '화면 잠금 권한이 없어 앱을 화면에 연 동안만 기록합니다.'
         : '앱을 화면에 연 동안 기록합니다.',
     );
+}
+
+async function restoreRequestedMode(
+  repository: Repository,
+  requested: 'foreground' | 'background',
+) {
+  const fallback =
+    requested === 'background' &&
+    (await Location.getBackgroundPermissionsAsync()).status !== 'granted';
+  await restoreCollector(repository, fallback ? 'fallback' : requested);
 }
 
 export function reconcileTracking() {
@@ -230,10 +254,7 @@ export function reconcileTracking() {
     }
     if (await stopIfUnavailable(repository)) return;
     await repository.expireCandidate();
-    const fallback =
-      snapshot.recordingMode === 'background' &&
-      (await Location.getBackgroundPermissionsAsync()).status !== 'granted';
-    await restoreCollector(repository, fallback ? 'fallback' : snapshot.recordingMode);
+    await restoreRequestedMode(repository, snapshot.recordingMode);
   });
 }
 export function checkTrackingHealth() {
@@ -244,6 +265,9 @@ export function checkTrackingHealth() {
     if (!snapshot.recording) return;
 
     if (await stopIfUnavailable(repository)) return;
+    // An active event during account initialization is ignored until the app is ready.
+    if (mode === 'paused' && AppState.currentState === 'active')
+      return restoreRequestedMode(repository, snapshot.recordingMode);
     if (snapshot.recordingMode === 'background' && mode === 'background') {
       if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') {
         await restoreCollector(repository, 'fallback');
@@ -263,14 +287,7 @@ export function onAppBackground() {
   // Invalidate queued callbacks immediately, including a watcher still starting.
   foregroundGeneration++;
   return exclusive(async () => {
-    if (mode === 'foreground') {
-      foregroundSubscription?.remove();
-      foregroundSubscription = null;
-      mode = 'off';
-      const repository = await getRepository();
-      await repository.setCollectorMode('off');
-      await repository.interruptCandidate('앱이 화면 밖으로 나가 위치 기록이 일시 중단됐습니다.');
-    }
+    if (mode === 'foreground') await pauseForeground();
   });
 }
 

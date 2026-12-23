@@ -5,6 +5,7 @@ import type { LocationObject } from 'expo-location';
 import { advanceDwell } from '../src/domain/dwell';
 
 const mocks = vi.hoisted(() => ({
+  appState: { currentState: 'active' },
   platform: { OS: 'ios', Version: 37 },
   notifications: {
     PERMISSIONS: { POST_NOTIFICATIONS: 'android.permission.POST_NOTIFICATIONS' },
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 vi.mock('react-native', () => ({
+  AppState: mocks.appState,
   Platform: mocks.platform,
   PermissionsAndroid: mocks.notifications,
 }));
@@ -47,6 +49,7 @@ beforeEach(async () => {
   vi.resetModules();
   vi.clearAllMocks();
   vi.stubGlobal('__DEV__', true);
+  mocks.appState.currentState = 'active';
   mocks.platform.OS = 'ios';
   mocks.platform.Version = 37;
   mocks.notifications.check.mockResolvedValue(false);
@@ -663,6 +666,112 @@ describe('location mode and permissions', () => {
     expect((await repository.snapshot(false)).candidate).toEqual(candidate);
     const subscription = await mocks.location.watchPositionAsync.mock.results[0].value;
     expect(subscription.remove).not.toHaveBeenCalled();
+  });
+  it.each(['ios', 'android'])(
+    'does not open a %s foreground watch if the app left during the permission prompt',
+    async (os) => {
+      mocks.platform.OS = os;
+      let leaving!: Promise<void>;
+      mocks.location.requestForegroundPermissionsAsync.mockImplementationOnce(async () => {
+        mocks.appState.currentState = 'background';
+        leaving = tracking.onAppStateChange('background');
+        return { status: 'granted' };
+      });
+      await tracking.startTracking(false);
+      await leaving;
+      expect(mocks.location.watchPositionAsync).not.toHaveBeenCalled();
+      expect(await repository.snapshot(false)).toMatchObject({
+        recording: true,
+        candidate: null,
+        diagnostics: { collectorMode: 'off' },
+      });
+      mocks.appState.currentState = 'active';
+      await tracking.onAppStateChange('active');
+      expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+      expect(mocks.location.requestForegroundPermissionsAsync).toHaveBeenCalledOnce();
+    },
+  );
+  it('keeps a restored foreground session paused when launched in the background', async () => {
+    await repository.setRecording(true);
+    await seedCandidate();
+    mocks.appState.currentState = 'background';
+    await tracking.reconcileTracking();
+    expect(mocks.location.watchPositionAsync).not.toHaveBeenCalled();
+    const paused = await repository.snapshot(false);
+    expect(paused.candidate).toBeNull();
+    expect(paused.diagnostics.collectorMode).toBe('off');
+    expect(paused.message).toContain('화면 밖');
+    mocks.appState.currentState = 'active';
+    await tracking.onAppStateChange('active');
+    expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+    expect(mocks.location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
+  });
+  it('recovers a missed return during initialization on the first visible health check', async () => {
+    await repository.setRecording(true);
+    mocks.appState.currentState = 'background';
+    await tracking.reconcileTracking();
+    await tracking.checkTrackingHealth();
+    expect(mocks.location.watchPositionAsync).not.toHaveBeenCalled();
+    // RootLayout ignores active events while the account and local records are loading.
+    mocks.appState.currentState = 'active';
+    await tracking.checkTrackingHealth();
+    await tracking.checkTrackingHealth();
+    expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+    expect((await repository.snapshot(false)).diagnostics.collectorMode).toBe('foreground');
+    expect(mocks.location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
+  });
+  it('ignores a position delivered before the background listener runs', async () => {
+    await tracking.startTracking(false);
+    const callback = mocks.location.watchPositionAsync.mock.calls[0][1];
+    mocks.appState.currentState = 'background';
+    callback({ coords: { latitude: 37, longitude: 127, accuracy: 10 }, timestamp: Date.now() });
+    expect(mocks.saveObservations).not.toHaveBeenCalled();
+    await tracking.onAppStateChange('background');
+    await tracking.stopTracking();
+    mocks.appState.currentState = 'active';
+    await tracking.checkTrackingHealth();
+    expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+  });
+  it('does not resume a paused watch after a permission loss and subsequent grant', async () => {
+    await tracking.startTracking(false);
+    mocks.appState.currentState = 'background';
+    await tracking.onAppStateChange('background');
+    mocks.appState.currentState = 'active';
+    mocks.location.getForegroundPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    await tracking.checkTrackingHealth();
+    const interrupted = await repository.snapshot(false);
+    expect(interrupted.recording).toBe(false);
+    expect(interrupted.message).toContain('위치 권한');
+    mocks.location.getForegroundPermissionsAsync.mockResolvedValue({ status: 'granted' });
+    await tracking.onAppStateChange('active');
+    await tracking.checkTrackingHealth();
+    expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+    expect((await repository.snapshot(false)).recording).toBe(false);
+  });
+  it('stops a revoked lock-screen task without opening its fallback watch off screen', async () => {
+    await tracking.startTracking(true);
+    const candidate = await seedCandidate();
+    mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(true);
+    mocks.appState.currentState = 'background';
+    await tracking.onAppStateChange('background');
+    await tracking.reconcileTracking();
+    expect((await repository.snapshot(false)).candidate).toEqual(candidate);
+    expect(mocks.location.stopLocationUpdatesAsync).not.toHaveBeenCalled();
+    mocks.location.getBackgroundPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    await tracking.reconcileTracking();
+    expect(mocks.location.stopLocationUpdatesAsync).toHaveBeenCalledOnce();
+    expect(mocks.location.watchPositionAsync).not.toHaveBeenCalled();
+    expect(await repository.snapshot(false)).toMatchObject({
+      recording: true,
+      recordingMode: 'background',
+      candidate: null,
+      diagnostics: { collectorMode: 'off' },
+    });
+    mocks.location.hasStartedLocationUpdatesAsync.mockResolvedValue(false);
+    mocks.appState.currentState = 'active';
+    await tracking.onAppStateChange('active');
+    expect(mocks.location.watchPositionAsync).toHaveBeenCalledOnce();
+    expect((await repository.snapshot(false)).message).toContain('화면 잠금 권한');
   });
   it('stops foreground collection if the app backgrounds during native startup', async () => {
     let release!: () => void;
