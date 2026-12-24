@@ -3,6 +3,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { Repository, type SqlConnection } from '../src/storage/repository';
 import type { LocationObject } from 'expo-location';
 import { advanceDwell } from '../src/domain/dwell';
+import { locationReception, recordingStatus } from '../src/ui/recordingStatus';
 
 const mocks = vi.hoisted(() => ({
   appState: { currentState: 'active' },
@@ -101,6 +102,60 @@ async function seedCandidate(lastObservedAt = Date.now()) {
   return candidate;
 }
 describe('recording health while the app stays open', () => {
+  it('describes first-fix waiting for the active collector and clears it when stopped', async () => {
+    await tracking.startTracking(false);
+    const first = await repository.snapshot(false);
+    expect(locationReception(first, Date.now())).toContain('첫 위치');
+    expect(recordingStatus(first).waitingHint).toContain('앱을 화면에 열어');
+    const background = {
+      ...first,
+      recordingMode: 'background' as const,
+      diagnostics: { ...first.diagnostics, collectorMode: 'background' as const },
+    };
+    expect(recordingStatus(background).waitingHint).toContain('화면을 잠가도');
+    expect(recordingStatus({ ...first, recordingMode: 'background' }).waitingHint).toContain(
+      '앱을 화면에 열어',
+    );
+    await tracking.stopTracking();
+    const stopped = await repository.snapshot(false);
+    expect(locationReception(stopped, Date.now())).toContain('꺼져 있습니다');
+    expect(recordingStatus(stopped).waitingMessage).toBeNull();
+  });
+  it('does not present a previous fix as a new one when returning to the map', async () => {
+    await tracking.startTracking(false);
+    const now = Date.now();
+    await repository.processObservation(
+      () => ({
+        candidate: {
+          id: 'synthetic',
+          startedAt: now,
+          lastObservedAt: now,
+          confirmedAt: null,
+          regionId: 'A',
+        },
+        confirmed: null,
+        status: 'candidate',
+        message: '체류 확인 중',
+      }),
+      () => 'unused',
+      { timestamp: now, receivedAt: now, accuracy: 5 },
+    );
+    expect(locationReception(await repository.snapshot(false), now)).toBe('위치를 받고 있습니다.');
+    await tracking.onAppStateChange('background');
+    const paused = await repository.snapshot(false);
+    expect(locationReception(paused, now)).toContain('일시 중단');
+    await tracking.onAppStateChange('active');
+    const resumed = await repository.snapshot(false);
+    expect(resumed).toMatchObject({
+      status: 'waiting',
+      candidate: null,
+      diagnostics: { lastSampleAt: now },
+    });
+    expect(locationReception(resumed, now + 1000)).toContain('새 위치를 기다리고 있습니다');
+    expect(locationReception(resumed, now + 180000)).toContain('새 위치를 기다리고 있습니다');
+    await seedCandidate(now + 1000);
+    expect(recordingStatus(await repository.snapshot(false)).waitingHint).toBeNull();
+  });
   it('explains the first visit without requesting permissions on startup', async () => {
     await tracking.reconcileTracking();
     expect(await repository.snapshot(false)).toMatchObject({

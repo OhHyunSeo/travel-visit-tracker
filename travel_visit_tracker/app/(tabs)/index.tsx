@@ -13,6 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
 import { regions, regionById, regionPack } from '../../src/data/regions';
 import { collectionStats, newRegionReward, type LiveCollection } from '../../src/domain/collection';
+import type { Candidate } from '../../src/domain/types';
 import { dwellPolicy } from '../../src/domain/dwell';
 import type { SavedBackgroundMap } from '../../src/services/backgroundMapDisplay';
 import { getSavedBackgroundMap } from '../../src/services/savedBackgroundMap';
@@ -112,13 +113,6 @@ export default function MapScreen() {
     stats.visited.has(reward.regionId)
       ? reward
       : null;
-  const targetSeconds = dwellPolicy.dwellMs / 1000;
-  const elapsed = candidate
-    ? Math.min(
-        targetSeconds,
-        Math.max(0, Math.floor((candidate.lastObservedAt - candidate.startedAt) / 1000)),
-      )
-    : 0;
   const filtered = regions
     .filter((r) => `${r.name} ${r.sourceName}`.toLowerCase().includes(query.toLowerCase()))
     .slice(0, 40);
@@ -201,6 +195,12 @@ export default function MapScreen() {
               </View>
               <Button title="닫기" secondary onPress={() => select(null)} />
             </View>
+            {waiting && candidate.regionId === region.id && <DwellProgress candidate={candidate} />}
+            {recording.waitingMessage && (
+              <Text style={styles.body}>
+                {recording.waitingMessage} {recording.waitingHint}
+              </Text>
+            )}
             <Button
               title={visit ? '사진과 방문 기록 보기' : '지역 상세 보기'}
               onPress={() => router.push({ pathname: '/region/[id]', params: { id: region.id } })}
@@ -215,7 +215,7 @@ export default function MapScreen() {
                     ? '첫 지역을 색칠해 보세요'
                     : app.recording && current
                       ? current.name
-                      : recording.heading}
+                      : (recording.waitingMessage ?? recording.heading)}
                 </Text>
                 {recording.foregroundOnly && (
                   <Text style={styles.chipText}>화면을 켠 동안만 기록 중</Text>
@@ -228,42 +228,9 @@ export default function MapScreen() {
                 >
                   {celebrating
                     ? '처음 방문한 지역을 색칠했어요'
-                    : app.message || '5분 이상 머문 지역을 색칠해요'}
+                    : (recording.waitingHint ?? (app.message || '5분 이상 머문 지역을 색칠해요'))}
                 </Text>
-                {waiting && (
-                  <View
-                    accessibilityRole="progressbar"
-                    accessible
-                    accessibilityLabel="방문 확인"
-                    accessibilityValue={{
-                      min: 0,
-                      max: targetSeconds,
-                      now: elapsed,
-                      text: `${Math.floor(elapsed / 60)}분 ${elapsed % 60}초 / 5분`,
-                    }}
-                  >
-                    <Text style={{ color: colors.amber }}>
-                      {Math.floor(elapsed / 60)}분 {elapsed % 60}초 / 5분 확인
-                    </Text>
-                    <View
-                      style={{
-                        height: 5,
-                        marginTop: 5,
-                        borderRadius: 3,
-                        backgroundColor: colors.border,
-                      }}
-                    >
-                      <View
-                        style={{
-                          height: 5,
-                          width: `${(elapsed / targetSeconds) * 100}%`,
-                          borderRadius: 3,
-                          backgroundColor: colors.amber,
-                        }}
-                      />
-                    </View>
-                  </View>
-                )}
+                {waiting && <DwellProgress candidate={candidate} />}
               </View>
               <Button
                 title={recording.action}
@@ -319,5 +286,47 @@ export default function MapScreen() {
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
+  );
+}
+
+function DwellProgress({ candidate }: { candidate: Candidate }) {
+  const targetSeconds = dwellPolicy.dwellMs / 1000;
+  const elapsed = Math.min(
+    targetSeconds,
+    Math.max(0, Math.floor((candidate.lastObservedAt - candidate.startedAt) / 1000)),
+  );
+  return (
+    <View
+      accessibilityRole="progressbar"
+      accessible
+      accessibilityLabel="방문 확인"
+      accessibilityValue={{
+        min: 0,
+        max: targetSeconds,
+        now: elapsed,
+        text: `${Math.floor(elapsed / 60)}분 ${elapsed % 60}초 / 5분`,
+      }}
+    >
+      <Text style={{ color: colors.amber }}>
+        {Math.floor(elapsed / 60)}분 {elapsed % 60}초 / 5분 확인
+      </Text>
+      <View
+        style={{
+          height: 5,
+          marginTop: 5,
+          borderRadius: 3,
+          backgroundColor: colors.border,
+        }}
+      >
+        <View
+          style={{
+            height: 5,
+            width: `${(elapsed / targetSeconds) * 100}%`,
+            borderRadius: 3,
+            backgroundColor: colors.amber,
+          }}
+        />
+      </View>
+    </View>
   );
 }

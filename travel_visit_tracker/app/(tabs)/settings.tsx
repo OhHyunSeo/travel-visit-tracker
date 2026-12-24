@@ -11,7 +11,7 @@ import { colors, styles } from '../../src/ui/theme';
 import { router } from 'expo-router';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { backupSummary } from '../../src/ui/backupSummary';
-import { recordingStatus } from '../../src/ui/recordingStatus';
+import { locationReception, recordingStatus } from '../../src/ui/recordingStatus';
 
 const modeLabels: Record<TrackingDiagnostics['collectorMode'], string> = {
   off: '수집 중단 / 대기',
@@ -36,24 +36,7 @@ export default function SettingsScreen() {
   }, []);
   const diagnostics = app.diagnostics;
   const latestGpsVisit = app.visits.find((visit) => visit.source === 'gps');
-  const sampleAge = diagnostics.lastSampleAt === null ? null : now - diagnostics.lastSampleAt;
-  const reception = recording.stopPending
-    ? '기록 저장은 중단됐습니다. 휴대폰의 위치 수집 종료를 다시 시도해 주세요.'
-    : !app.recording
-      ? '자동 기록이 꺼져 있습니다.'
-      : diagnostics.collectorMode === 'off'
-        ? '위치 수집이 일시 중단되어 있습니다.'
-        : sampleAge === null
-          ? '첫 위치를 기다리고 있습니다.'
-          : sampleAge < -dwellPolicy.futureToleranceMs
-            ? '위치 시각이 맞지 않아 휴대폰 시각을 확인해야 합니다.'
-            : sampleAge > dwellPolicy.maxGapMs
-              ? '2분 이상 새 위치가 들어오지 않았습니다.'
-              : diagnostics.accuracyM === null
-                ? '위치 정확도를 확인할 수 없습니다.'
-                : diagnostics.accuracyM > dwellPolicy.maxAccuracyM
-                  ? '위치 오차가 커서 체류 확인을 기다립니다.'
-                  : '위치를 받고 있습니다.';
+  const reception = locationReception(app, now);
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
@@ -69,8 +52,14 @@ export default function SettingsScreen() {
               세지만 이미 저장한 방문은 그대로 남습니다.
             </Text>
           )}
-          {!!app.message && (
-            <Text style={recording.stopPending ? styles.error : styles.body}>{app.message}</Text>
+          {recording.waitingMessage ? (
+            <Text style={styles.body} accessibilityLiveRegion="polite">
+              {recording.waitingMessage} {recording.waitingHint}
+            </Text>
+          ) : (
+            !!app.message && (
+              <Text style={recording.stopPending ? styles.error : styles.body}>{app.message}</Text>
+            )
           )}
           {recording.interrupted && (
             <Text style={styles.body}>
