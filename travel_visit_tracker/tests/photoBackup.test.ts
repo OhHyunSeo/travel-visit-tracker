@@ -37,7 +37,7 @@ function harness(count = 1) {
     operation: 'upsert',
     serializedPayload: JSON.stringify({
       id: id(index + 1),
-      visitId: id(9999),
+      visitId: id(9999 + index),
       uri: `visit-photos/synthetic-${index}.png`,
       createdAt: epoch + index,
     }),
@@ -48,6 +48,7 @@ function harness(count = 1) {
   const uploaded = new Set<string>();
   const repository: PhotoBackupRepository = {
     ownerId,
+    restoration: { state: vi.fn(async () => ({ heldPhotoIds: [], unverifiedPhotoIds: [] })) },
     visitBackupState: vi.fn(async () => ({
       autoEnabled: false,
       pendingVisits: visits,
@@ -158,6 +159,38 @@ function harness(count = 1) {
 }
 
 describe('manual account-confirmed photo backup', () => {
+  it('skips held photos before reading files and continues with other visits', async () => {
+    const h = harness(2);
+    const retained = { ...h.rows[0] };
+    vi.mocked(h.repository.restoration.state).mockResolvedValue({
+      heldPhotoIds: [retained.entityId],
+      unverifiedPhotoIds: [],
+    });
+    const result = await h.backup.run(consent);
+    expect(result).toMatchObject({ acknowledged: 1, skipped: 1, remaining: 1 });
+    expect(result.message).toContain('삭제');
+    expect(h.rows).toEqual([retained]);
+    expect(h.loader).toHaveBeenCalledOnce();
+    expect(h.send).toHaveBeenCalledOnce();
+    expect((await h.backup.run(consent)).acknowledged).toBe(0);
+    expect(h.loader).toHaveBeenCalledOnce();
+    expect(h.send).toHaveBeenCalledOnce();
+  });
+  it('reaches the next page without opening photos of unverified visits', async () => {
+    const h = harness(101);
+    const pending = h.rows.slice(0, 100).map((row) => ({ ...row }));
+    vi.mocked(h.repository.restoration.state).mockResolvedValue({
+      heldPhotoIds: [],
+      unverifiedPhotoIds: pending.map((row) => row.entityId),
+    });
+    const result = await h.backup.run(consent);
+    expect(result).toMatchObject({ acknowledged: 1, skipped: 100, remaining: 100 });
+    expect(result.message).toContain('방문 상태를 확인할 수 없는 사진');
+    expect(result.message).not.toContain('삭제');
+    expect(h.rows).toEqual(pending);
+    expect(h.loader).toHaveBeenCalledOnce();
+    expect(h.loader.mock.calls[0][0]).toBe('visit-photos/synthetic-100.png');
+  });
   it('backs up visits first, prepares each file before dispatch and keeps the source file outside cleanup', async () => {
     const h = harness(2);
     expect(await h.backup.run(consent)).toMatchObject({

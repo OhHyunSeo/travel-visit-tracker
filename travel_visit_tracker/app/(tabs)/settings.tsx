@@ -7,7 +7,7 @@ import { dwellPolicy } from '../../src/domain/dwell';
 import type { TrackingDiagnostics } from '../../src/domain/types';
 import { BackgroundMapStatus } from '../../src/ui/BackgroundMapStatus';
 import { Button } from '../../src/ui/Button';
-import { styles } from '../../src/ui/theme';
+import { colors, styles } from '../../src/ui/theme';
 import { router } from 'expo-router';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { backupSummary } from '../../src/ui/backupSummary';
@@ -169,6 +169,12 @@ export default function SettingsScreen() {
                 보냅니다.
               </Text>
               {summary.notice && <Text style={styles.error}>{summary.notice}</Text>}
+              {app.restore.heldPhotoIds.length > 0 && (
+                <Text style={{ color: colors.amber }}>
+                  서버에서 삭제된 방문의 사진 {app.restore.heldPhotoIds.length}장은 이 기기에 남아
+                  있습니다. ‘계정과 백업 관리’에서 확인하세요.
+                </Text>
+              )}
               {!summary.notice && (app.backupBusy || app.backupMessage) && (
                 <Text style={styles.body} accessibilityLiveRegion="polite">
                   {app.backupBusy ? '방문 백업을 확인하고 있습니다.' : app.backupMessage}

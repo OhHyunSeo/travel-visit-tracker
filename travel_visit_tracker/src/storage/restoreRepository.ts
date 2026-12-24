@@ -68,6 +68,42 @@ export class RestoreRepository {
       this.ownerId,
     );
   }
+  // Read the current queue, not just the last restore problem. A page can have been
+  // saved before an interruption, and older builds used localChanges for any conflict.
+  private async photoHolds() {
+    const rows = await this.db.all<{
+      photoId: string;
+      id: string;
+      payload: string;
+      revision: number;
+    }>(
+      `SELECT DISTINCT p.id AS photoId,r.id,r.payload,r.revision
+       FROM outbox o
+       JOIN photos p ON p.owner_id=o.owner_id AND p.id=o.entity_id
+       JOIN visits v ON v.owner_id=p.owner_id AND v.id=p.visit_id
+       JOIN restore_visits r ON r.owner_id=v.owner_id AND r.id=lower(v.id)
+       WHERE o.owner_id=? AND o.entity_type='photo' AND o.operation='upsert'
+         AND v.source='gps' AND v.deleted_at IS NULL AND r.state!='applied'
+       ORDER BY p.id`,
+      this.ownerId,
+    );
+    const heldPhotoIds: string[] = [];
+    const unverifiedPhotoIds: string[] = [];
+    for (const row of rows) {
+      // An unreadable restore row must neither prevent startup nor authorize an upload.
+      let visit: RemoteVisit;
+      try {
+        visit = remoteVisit(JSON.parse(row.payload));
+      } catch {
+        unverifiedPhotoIds.push(row.photoId);
+        continue;
+      }
+      if (visit.id !== row.id || visit.revision !== row.revision)
+        unverifiedPhotoIds.push(row.photoId);
+      else if (visit.deletedAt !== null) heldPhotoIds.push(row.photoId);
+    }
+    return { heldPhotoIds, unverifiedPhotoIds };
+  }
   async state(): Promise<RestoreState> {
     return this.read(async () => {
       const s = await this.db.first<{
@@ -98,6 +134,7 @@ export class RestoreRepository {
         pendingVisits: v?.count ?? 0,
         pendingPhotos: p?.count ?? 0,
         blocked: (v?.blocked ?? 0) + (p?.blocked ?? 0),
+        ...(v?.count ? await this.photoHolds() : {}),
         uncheckedPhotos: files?.unchecked ?? 0,
         damagedPhotos: files?.damaged ?? 0,
       };

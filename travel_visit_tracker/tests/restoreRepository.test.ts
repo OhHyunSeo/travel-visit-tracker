@@ -29,6 +29,67 @@ async function queue(v = visit(), p = photo(v)) {
 }
 const uri = () => `visit-photos/restored-${randomUUID()}.png`;
 describe('restoration data preservation and queues', () => {
+  it('keeps unreadable visit changes out of photo transfers without hiding local data', async () => {
+    const { v } = await queue();
+    const id = randomUUID();
+    await f.repo.addPhoto({ id, visitId: v.id, uri: uri(), createdAt: epoch + 410000 });
+    const restore = f.repo.restoration;
+    await restore.saveVisits(1, page([{ ...v, revision: 2 }]), current);
+    await restore.applyVisits(current);
+    expect(await restore.state()).toMatchObject({ blocked: 1, heldPhotoIds: [] });
+    const before = await f.repo.pendingPhotoOperations();
+    for (const payload of ['{', JSON.stringify({ ...v, deletedAt: epoch + 540000 })]) {
+      f.db
+        .prepare('UPDATE restore_visits SET payload=? WHERE owner_id=? AND id=?')
+        .run(payload, owner, v.id);
+      expect(await restore.state()).toMatchObject({ heldPhotoIds: [], unverifiedPhotoIds: [id] });
+      expect((await f.repo.snapshot(false)).photos[0].id).toBe(id);
+      expect(await f.repo.pendingPhotoOperations()).toEqual(before);
+    }
+  });
+  it('identifies only unsent photos of a remotely deleted visit, including after reopening', async () => {
+    const { v, p } = await queue();
+    await f.repo.restoration.completePhoto(p, uri(), current);
+    const other = visit({ revision: 2 });
+    const restore = f.repo.restoration;
+    await restore.saveVisits(1, page([other]), current);
+    await restore.applyVisits(current);
+    const attach = async (visitId: string) => {
+      const id = randomUUID();
+      await f.repo.addPhoto({ id, visitId, uri: uri(), createdAt: epoch + 410000 });
+      return id;
+    };
+    const held: string[] = [await attach(v.id), await attach(v.id)];
+    await attach(other.id);
+    const before = await f.repo.pendingPhotoOperations();
+    expect((await restore.state()).heldPhotoIds).toEqual([]);
+    await restore.saveVisits(2, page([{ ...v, revision: 3, deletedAt: epoch + 540000 }]), current);
+    expect([...(await restore.state()).heldPhotoIds].sort()).toEqual([...held].sort());
+    await restore.applyVisits(current);
+    const db = new DatabaseSync(f.path);
+    try {
+      const reopened = new Repository(adapter(db), owner);
+      const state = await reopened.restoration.state();
+      expect([...state.heldPhotoIds].sort()).toEqual([...held].sort());
+      expect(state.blocked).toBe(1);
+      expect(await reopened.pendingPhotoOperations()).toEqual(before);
+      expect((await reopened.snapshot(false)).photos).toHaveLength(4);
+      const second = new Repository(adapter(db), 'account:synthetic:other');
+      await second.activateOwner();
+      await second.restoration.saveVisits(0, page([v]), current);
+      await second.restoration.applyVisits(current);
+      await second.addPhoto({ id: held[0], visitId: v.id, uri: uri(), createdAt: epoch + 440000 });
+      expect((await second.restoration.state()).heldPhotoIds).toEqual([]);
+      await reopened.activateOwner();
+      await reopened.deleteVisit(v.id, randomUUID(), epoch + 600000);
+      expect((await reopened.restoration.state()).heldPhotoIds).toEqual([]);
+      expect((await reopened.pendingPhotoOperations()).map((o) => o.entityId)).toEqual(
+        before.filter((o) => !held.includes(o.entityId)).map((o) => o.entityId),
+      );
+    } finally {
+      db.close();
+    }
+  });
   it('adds restore tables to a frozen v3 database without changing any existing rows', async () => {
     const old = new DatabaseSync(':memory:');
     old.exec(readFileSync(new URL('./fixtures/schema-v3.sql', import.meta.url), 'utf8'));

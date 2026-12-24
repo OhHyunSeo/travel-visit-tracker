@@ -921,6 +921,8 @@ try {
   const downloadsBeforeConflict = restoreDownloads;
   const blockedDeletion = await restore().run(consentC);
   assert.equal(blockedDeletion.downloaded, 0);
+  assert.match(blockedDeletion.message, /서버에서 삭제된 방문/);
+  assert.deepEqual((await restoredRepository().restoration.state()).heldPhotoIds, [localPhoto.id]);
   assert.equal(restoreDownloads, downloadsBeforeConflict);
   assert.equal((await restoredRepository().restoration.state()).pendingVisits, 1);
   assert.deepEqual(secondDeviceRows(), secondDeviceBeforeDeletion);
@@ -936,16 +938,17 @@ try {
     new VisitSyncClient(fetch, true),
     () => clock,
   );
-  let secondPhotoStatus = 0;
+  let secondPhotoRequests = 0;
+  let secondPhotoReads = 0;
   const secondPhotoBackup = new PhotoBackupCoordinator(
     () => accountC,
     async () => restoredRepository(),
     new PhotoSyncClient(async (url, init) => {
-      const response = await fetch(url, init);
-      secondPhotoStatus = response.status;
-      return response;
+      secondPhotoRequests++;
+      return fetch(url, init);
     }, true),
     async (uri) => {
+      secondPhotoReads++;
       const filename = fileURLToPath(uri);
       assert.equal(filename.startsWith(restoreFiles + "/"), true);
       const bytes = await readFile(filename);
@@ -963,17 +966,18 @@ try {
     () => true,
     () => clock,
   );
-  assert.equal((await secondPhotoBackup.run(consentC)).acknowledged, 0);
-  assert.equal(secondPhotoStatus, 409);
+  // Unlike the earlier unknown deletion (409), the restore already received this deletion.
+  const retained = await secondPhotoBackup.run(consentC);
+  assert.equal(retained.acknowledged, 0);
+  assert.equal(retained.skipped, 1);
+  assert.equal(secondPhotoReads, 0);
+  assert.equal(secondPhotoRequests, 0);
   const stillUnsent = (await restoredRepository().pendingPhotoOperations())[0];
   assert.equal(stillUnsent.id, unsent.id);
   assert.equal(stillUnsent.serializedPayload, unsent.serializedPayload);
-  assert.equal(stillUnsent.attempts, unsent.attempts + 1);
-  assert.equal(
-    (restoreDatabase.prepare("SELECT uploaded_at FROM photo_backup_metadata WHERE owner_id=? AND photo_id=?")
-      .get(sessionOwner(accountC), localPhoto.id) as { uploaded_at: number | null }).uploaded_at,
-    null,
-  );
+  assert.equal(stillUnsent.attempts, unsent.attempts);
+  assert.equal(restoreDatabase.prepare("SELECT 1 FROM photo_backup_metadata WHERE owner_id=? AND photo_id=?")
+    .get(sessionOwner(accountC), localPhoto.id), undefined);
   assert.equal(await countServer("photo_sync_operations"), receiptsBeforeSecondDevice);
   assert.deepEqual(await serverFileHashes(), serverBeforeSecondDevice);
   const deletedOriginal = await fetch(`${apiUrl}/api/visit-photos/${multiPhoto.photo.id}/original`, {
@@ -1025,6 +1029,7 @@ try {
   restoreDatabase.close();
   restoreDatabase = new DatabaseSync(restorePath);
   assert.equal((await restoredRepository().restoration.state()).pendingVisits, 1);
+  assert.deepEqual((await restoredRepository().restoration.state()).heldPhotoIds, [localPhoto.id]);
   assert.equal((await restoredRepository().pendingPhotoOperations())[0].id, unsent.id);
   assert.equal((await restore().run(consentC)).downloaded, 0);
   assert.equal((await restoredRepository().snapshot(false)).visits.length, 1);
@@ -1043,7 +1048,7 @@ try {
     "ok",
   );
   console.log(
-    "PASS: synthetic photo HTTP sync, visit-first ordering, lost-response/DB-reopen replay, atomic local ACK, file/fingerprint preservation, unsupported/missing files, changed bytes, same-UUID cross-owner upload/reopen/ACK/download-byte isolation and deleted-parent protection, fresh-device restoration, persisted download retry, empty/missing completed-file repair, atomic relink rollback, same-account independent-device restore without reupload, remote deletion versus unsent-photo preservation/409/reopen, and empty third-device tombstone without fake visit/download",
+    "PASS: synthetic photo HTTP sync, visit-first ordering, lost-response/DB-reopen replay, atomic local ACK, file/fingerprint preservation, unsupported/missing files, changed bytes, same-UUID cross-owner upload/reopen/ACK/download-byte isolation and deleted-parent protection, fresh-device restoration, persisted download retry, empty/missing completed-file repair, atomic relink rollback, same-account independent-device restore without reupload, remote deletion versus unsent-photo preservation/known deletion skipped before file read/unknown deletion 409/reopen, and empty third-device tombstone without fake visit/download",
   );
 } finally {
   try {

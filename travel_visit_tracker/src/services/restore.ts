@@ -233,6 +233,13 @@ export class RestoreCoordinator {
       check();
       pending = final.pendingPhotos + final.pendingVisits;
       unchecked = final.uncheckedPhotos;
+      if (final.heldPhotoIds.length)
+        return result(
+          `사진 ${downloaded}장을 받았습니다. 서버에서 삭제된 방문에 전송 대기 사진 ${final.heldPhotoIds.length}장이 있어 이 기기의 방문과 사진을 보관했습니다.` +
+            (visitsRemain || photosRemain || unchecked
+              ? ' 나머지 복원 작업은 다음 실행에서 이어갑니다.'
+              : ''),
+        );
       return result(
         pending || visitsRemain || photosRemain || unchecked
           ? `사진 ${downloaded}개를 받았습니다. 남은 복원 대기 ${pending}건은 보관 중입니다. 보내지 않은 변경이나 겹치는 기록을 확인한 뒤 다시 복원을 눌러 주세요.${visitsRemain || photosRemain ? ' 서버 목록도 다음 실행에서 이어받습니다.' : ''}` +

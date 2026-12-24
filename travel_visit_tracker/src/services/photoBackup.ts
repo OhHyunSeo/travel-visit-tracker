@@ -14,6 +14,7 @@ import type {
   VisitBackupState,
 } from '../storage/outbox';
 import type { PhotoSnapshotContext } from './photoSnapshot';
+import type { RestoreState } from '../storage/restore';
 
 export type PhotoBackupConsent = { ownerId: string; token: string };
 export type PhotoBackupResult = {
@@ -26,6 +27,7 @@ export type PhotoBackupResult = {
 };
 export type PhotoBackupRepository = {
   readonly ownerId: string;
+  restoration: { state(): Promise<Pick<RestoreState, 'heldPhotoIds' | 'unverifiedPhotoIds'>> };
   pendingPhotoOperations(
     limit?: number,
     after?: { createdAt: number; id: string },
@@ -165,6 +167,9 @@ export class PhotoBackupCoordinator {
         return result('방문 전송을 먼저 마쳐야 사진을 백업할 수 있습니다. 사진은 대기 중입니다.');
       if (!remaining)
         return result('전송할 사진이 없습니다. 서버 사진을 받으려면 기록 복원을 눌러 주세요.');
+      const { heldPhotoIds, unverifiedPhotoIds } = await repository.restoration.state();
+      if (!guard()) return paused();
+      const held = new Set([...heldPhotoIds, ...unverifiedPhotoIds]);
       let scanned = 0,
         confirmed = 0;
       let after: { createdAt: number; id: string } | undefined;
@@ -178,6 +183,10 @@ export class PhotoBackupCoordinator {
           scanned++;
           after = { createdAt: operation.createdAt, id: operation.id };
           if (!guard()) return paused();
+          if (held.has(operation.entityId)) {
+            skipped++;
+            continue;
+          }
           let file: PreparedPhotoFile | undefined;
           try {
             const photo = parsePhotoOperation(operation);
@@ -241,6 +250,19 @@ export class PhotoBackupCoordinator {
       if (!guard()) return paused();
       remaining = (await repository.photoBackupState()).pendingPhotos;
       if (!guard()) return paused();
+      if (held.size)
+        return result(
+          [
+            `사진 ${acknowledged}장을 전송했습니다.`,
+            heldPhotoIds.length ? '서버에서 삭제된 방문의 사진은 보내지 않았습니다.' : '',
+            unverifiedPhotoIds.length
+              ? '방문 상태를 확인할 수 없는 사진은 기기에 보관했습니다.'
+              : '',
+            `전송 대기 사진은 총 ${remaining}장입니다.`,
+          ]
+            .filter(Boolean)
+            .join(' '),
+        );
       return result(
         remaining > 0
           ? `사진 ${acknowledged}건을 전송했습니다. 남은 ${remaining}건은 원본을 보관하며 다음 수동 확인을 기다립니다.`

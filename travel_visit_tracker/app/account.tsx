@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Platform, ScrollView, Text, TextInput, View } from 'react-native';
+import { Alert, BackHandler, Platform, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { useAuthStore } from '../src/store/useAuthStore';
@@ -7,6 +7,7 @@ import { useAppStore, type BackupExpectation } from '../src/store/useAppStore';
 import { getRepository } from '../src/storage/database';
 import { sessionOwner } from '../src/services/authClient';
 import { Button } from '../src/ui/Button';
+import { RegionPhotos } from '../src/ui/RegionPhotos';
 import { nextVisitCheck } from '../src/ui/backupSummary';
 import { colors, styles } from '../src/ui/theme';
 
@@ -36,6 +37,19 @@ export default function AccountScreen() {
   const input = { style: [styles.text, styles.card], placeholderTextColor: colors.muted };
   const accountOwner = auth.session ? sessionOwner(auth.session) : null;
   const backupVisible = accountOwner !== null && app.backupOwnerId === accountOwner;
+  const [galleryOwner, setGalleryOwner] = useState<string | null>(null);
+  const held = new Set(backupVisible ? app.restore.heldPhotoIds : []);
+  const viewingHeld = backupVisible && galleryOwner === accountOwner && held.size > 0;
+  // Forget an open gallery as soon as the owner or its pending set disappears.
+  if (galleryOwner !== null && !viewingHeld) setGalleryOwner(null);
+  useEffect(() => {
+    if (!viewingHeld || Platform.OS !== 'android') return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      setGalleryOwner(null);
+      return true;
+    });
+    return () => back.remove();
+  }, [viewingHeld]);
   const nextCheckAt = nextVisitCheck(app.backup);
   const toggleAutomaticBackup = () => {
     if (!auth.session || !backupVisible) return;
@@ -64,7 +78,7 @@ export default function AccountScreen() {
     };
     Alert.alert(
       '사진을 이 계정으로 보낼까요?',
-      `${auth.session.user.email}\n${auth.session.apiUrl}\n\n이 계정의 방문 기록과 삭제 요청을 먼저 보낸 뒤, 앱에 보관된 JPEG·PNG 첨부본을 보냅니다. 사진에 촬영 위치와 시각이 남아 있으면 함께 전송됩니다. 한 번에 사진 최대 20개의 서버 저장을 확인하며, 파일당 최대 10MiB입니다. HEIC·WebP와 없거나 지원 범위를 넘는 파일은 대기에 남습니다.\n\n전송 중에는 앱 화면을 열어 두세요. 사진을 자동으로 전송하지는 않습니다. 서버에서 기록을 받으려면 기록 복원을 사용해 주세요. 전송이 끝나도 기기의 사진은 보관합니다.`,
+      `${auth.session.user.email}\n${auth.session.apiUrl}\n\n이 계정의 방문 기록과 삭제 요청을 먼저 보낸 뒤, 앱에 보관된 JPEG·PNG 첨부본을 보냅니다.${held.size ? ' 삭제가 확인된 방문의 사진은 제외합니다.' : ''} 사진에 촬영 위치와 시각이 남아 있으면 함께 전송됩니다. 한 번에 사진 최대 20개의 서버 저장을 확인하며, 파일당 최대 10MiB입니다. HEIC·WebP와 없거나 지원 범위를 넘는 파일은 대기에 남습니다.\n\n전송 중에는 앱 화면을 열어 두세요. 사진을 자동으로 전송하지는 않습니다. 서버에서 기록을 받으려면 기록 복원을 사용해 주세요. 전송이 끝나도 기기의 사진은 보관합니다.`,
       [
         { text: '취소', style: 'cancel' },
         { text: '확인하고 전송', onPress: () => void app.backupPhotos(expected) },
@@ -76,7 +90,7 @@ export default function AccountScreen() {
     const expected = { ownerId: sessionOwner(auth.session), token: auth.session.token };
     Alert.alert(
       '이 계정의 기록을 받을까요?',
-      `${auth.session.user.email}\n${auth.session.apiUrl}\n\n서버의 방문과 JPEG, PNG 사진을 기기에 받습니다. 서버에서 삭제한 방문은 숨기며 기기의 기존 사진 파일은 보관합니다. 보내지 않은 변경이나 겹치는 기록은 복원 대기에 남습니다.\n\n이전에 받은 사진을 한 번에 최대 20개 점검하고, 없거나 손상된 다운로드는 새 사본으로 연결합니다. 이전 파일은 보관하며 사용자 사진은 바꾸지 않습니다. 한 번에 새 사진을 최대 20개 받습니다. 앱 화면을 열어 두세요. 연결이 끊기면 다시 눌러 이어받을 수 있습니다.`,
+      `${auth.session.user.email}\n${auth.session.apiUrl}\n\n서버의 방문과 JPEG, PNG 사진을 기기에 받습니다. 서버에서 삭제한 방문은 숨깁니다. 이 기기에 아직 보내지 않은 사진이 연결돼 있으면 방문과 사진을 함께 남기고 전송을 보류합니다. 기존 사진 파일과 보내지 않은 변경은 보관합니다.\n\n이전에 받은 사진을 한 번에 최대 20개 점검하고, 없거나 손상된 다운로드는 새 사본으로 연결합니다. 이전 파일은 보관하며 사용자 사진은 바꾸지 않습니다. 한 번에 새 사진을 최대 20개 받습니다. 앱 화면을 열어 두세요. 연결이 끊기면 다시 눌러 이어받을 수 있습니다.`,
       [
         { text: '취소', style: 'cancel' },
         { text: '확인하고 받기', onPress: () => void app.restoreRecords(expected) },
@@ -100,6 +114,29 @@ export default function AccountScreen() {
       ],
     );
   };
+  if (viewingHeld)
+    return (
+      <SafeAreaView style={styles.screen}>
+        <RegionPhotos
+          key={galleryOwner}
+          regionName="전송 보류"
+          photos={app.photos.filter((photo) => held.has(photo.id))}
+          header={
+            <View style={{ gap: 12, marginBottom: 16 }}>
+              <Button title="계정으로 돌아가기" secondary onPress={() => setGalleryOwner(null)} />
+              <Text style={styles.title} accessibilityRole="header">
+                이 기기에 남은 사진
+              </Text>
+              <Text style={styles.body}>
+                연결된 방문이 서버에서 삭제돼 이 사진들의 전송을 보류했습니다. 이 기기에서 방문을
+                삭제하면 여기에 연결된 사진도 사라집니다.
+              </Text>
+            </View>
+          }
+          footer={<View />}
+        />
+      </SafeAreaView>
+    );
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
@@ -239,6 +276,25 @@ export default function AccountScreen() {
                   전송 대기 {app.photoBackup.pendingPhotos}건 · 서버 저장 확인{' '}
                   {app.photoBackup.backedUpPhotos}개
                 </Text>
+                {app.restore.unverifiedPhotoIds.length > 0 && (
+                  <Text style={{ color: colors.amber }}>
+                    방문 상태를 확인할 수 없어 사진 {app.restore.unverifiedPhotoIds.length}장의
+                    전송을 보류했습니다. 기기에 있는 사진은 그대로 보관합니다.
+                  </Text>
+                )}
+                {held.size > 0 && (
+                  <>
+                    <Text style={{ color: colors.amber }} accessibilityLiveRegion="polite">
+                      전송 대기 중 {held.size}장은 연결된 방문이 서버에서 삭제돼 백업할 수 없습니다.
+                      이 기기에 방문과 사진을 남겨 두었습니다.
+                    </Text>
+                    <Button
+                      title="이 기기에 남은 사진 보기"
+                      secondary
+                      onPress={() => setGalleryOwner(accountOwner)}
+                    />
+                  </>
+                )}
                 <Text style={styles.body}>
                   HEIC·WebP, 없는 파일과 전송 실패는 대기에 남습니다. 형식을 자동으로 바꾸거나
                   기기의 첨부본을 삭제하지 않습니다.
@@ -258,6 +314,9 @@ export default function AccountScreen() {
                     app.backupBusy ||
                     app.photoBackupBusy ||
                     app.restoreBusy ||
+                    (app.photoBackup.pendingPhotos > 0 &&
+                      held.size + app.restore.unverifiedPhotoIds.length >=
+                        app.photoBackup.pendingPhotos) ||
                     !auth.session.token ||
                     Platform.OS === 'web'
                   }
@@ -296,8 +355,10 @@ export default function AccountScreen() {
                 )}
                 {app.restore.blocked > 0 && (
                   <Text style={styles.body}>
-                    대기 중 {app.restore.blocked}건은 기기의 변경사항이나 파일을 확인해야 합니다.
-                    기존 기록은 보관 중입니다.
+                    대기 중 {app.restore.blocked}건은 이 기기에 보관 중입니다.
+                    {held.size > 0
+                      ? ' 삭제된 방문에 연결된 사진은 위의 ‘사진 백업’에서 확인하세요.'
+                      : ' 기기의 변경사항이나 파일을 확인해 주세요.'}
                   </Text>
                 )}
                 {app.restoreBusy && (

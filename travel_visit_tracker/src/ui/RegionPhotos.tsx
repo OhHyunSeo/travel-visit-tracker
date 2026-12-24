@@ -36,11 +36,13 @@ function PhotoFrame({ photo, label }: { photo: Photo; label: string }) {
 export function RegionPhotos({
   regionName,
   photos,
+  heldPhotoIds,
   header,
   footer,
 }: {
   regionName: string;
   photos: Photo[];
+  heldPhotoIds?: ReadonlySet<string>;
   header: ReactElement;
   footer: ReactElement;
 }) {
@@ -50,7 +52,8 @@ export function RegionPhotos({
   const index = photos.findIndex((photo) => photo.id === selectedId);
   const selected = photos[index];
   const close = () => select(null);
-  const position = (i: number) => `${regionName} 사진 ${photos.length}장 중 ${i + 1}번째`;
+  const position = (i: number) =>
+    `${regionName} 사진 ${photos.length}장 중 ${i + 1}번째${heldPhotoIds?.has(photos[i].id) ? ' · 전송 보류' : ''}`;
   const frame = selected && (
     <PhotoFrame key={selected.uri} photo={selected} label={position(index)} />
   );
@@ -75,6 +78,11 @@ export function RegionPhotos({
             onPress={() => select(photo.id)}
           >
             <Image source={{ uri: photo.uri }} style={StyleSheet.absoluteFill} accessible={false} />
+            {heldPhotoIds?.has(photo.id) && (
+              <Text style={gallery.held} accessible={false}>
+                전송 보류
+              </Text>
+            )}
           </Pressable>
         )}
       />
@@ -133,6 +141,11 @@ export function RegionPhotos({
                     </View>
                   </View>
                 )}
+                {heldPhotoIds?.has(selected.id) && (
+                  <Text style={{ color: colors.amber }}>
+                    방문이 서버에서 삭제돼 이 사진의 전송을 보류했습니다.
+                  </Text>
+                )}
                 <Text style={styles.body}>
                   {sideBySide ? regionName + ' · ' : ''}
                   {new Date(selected.createdAt).toLocaleDateString('ko-KR')} 첨부
@@ -147,6 +160,12 @@ export function RegionPhotos({
 }
 
 const gallery = StyleSheet.create({
+  held: {
+    color: colors.amber,
+    backgroundColor: colors.surface,
+    alignSelf: 'flex-start',
+    padding: 6,
+  },
   row: { gap: 8, paddingBottom: 8 },
   thumbnail: {
     width: '48%',
