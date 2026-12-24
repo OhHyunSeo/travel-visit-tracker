@@ -8,12 +8,21 @@ export const badgeDefinitions = [
 export function collectionStats(visits: Visit[], packRegionIds: Set<string>) {
   const active = visits.filter((v) => v.deletedAt === null && packRegionIds.has(v.regionId));
   const visited = new Set(active.map((v) => v.regionId));
+  const badges = badgeDefinitions.map((badge) => ({
+    ...badge,
+    earned: visited.size >= badge.threshold,
+  }));
+  const next = badges.find((badge) => !badge.earned && badge.threshold <= packRegionIds.size);
   return {
     visited,
     count: visited.size,
+    visitCount: active.length,
+    revisitCount: active.length - visited.size,
     total: packRegionIds.size,
     percentage: packRegionIds.size ? (visited.size / packRegionIds.size) * 100 : 0,
-    badges: badgeDefinitions.map((b) => ({ ...b, earned: visited.size >= b.threshold })),
+    badges,
+    earnedCount: badges.filter((badge) => badge.earned).length,
+    nextBadge: next ? { ...next, remaining: next.threshold - visited.size } : null,
   };
 }
 

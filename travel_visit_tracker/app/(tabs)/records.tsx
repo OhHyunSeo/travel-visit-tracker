@@ -22,10 +22,25 @@ const filters = [
 export default function RecordsScreen() {
   const { visits, photos, recording, backupOwnerId } = useAppStore();
   const history = useMemo(() => groupRegionHistory(visits, photos), [visits, photos]);
-  return <RecordsList key={backupOwnerId} history={history} recording={recording} />;
+  return (
+    <RecordsList
+      key={backupOwnerId}
+      history={history}
+      recording={recording}
+      guest={backupOwnerId === 'guest'}
+    />
+  );
 }
 
-function RecordsList({ history, recording }: { history: RegionHistory[]; recording: boolean }) {
+function RecordsList({
+  history,
+  recording,
+  guest,
+}: {
+  history: RegionHistory[];
+  recording: boolean;
+  guest: boolean;
+}) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const results = useMemo(
@@ -99,28 +114,46 @@ function RecordsList({ history, recording }: { history: RegionHistory[]; recordi
               <Button title="전체 기록 보기" secondary onPress={reset} />
             </View>
           ) : (
-            <View style={styles.card}>
-              <Text style={styles.heading}>첫 여행을 기다리고 있어요</Text>
-              <Text style={styles.body}>
-                {recording
-                  ? '기록이 켜져 있어요. 내 지도에서 방문 확인 시간을 볼 수 있습니다.'
-                  : '기록 방식을 고르고 한 지역에 5분 이상 머물러 보세요.'}
-              </Text>
-              <Button
-                title={recording ? '내 지도에서 확인' : '기록 방식 선택'}
-                onPress={() => router.navigate(recording ? '/' : '/(tabs)/settings')}
-              />
+            <View style={{ gap: 16 }}>
+              <View style={styles.card}>
+                <Text style={styles.heading}>첫 여행을 기다리고 있어요</Text>
+                <Text style={styles.body}>
+                  {recording
+                    ? '기록이 켜져 있어요. 내 지도에서 방문 확인 시간을 볼 수 있습니다.'
+                    : '기록 방식을 고르고 한 지역에 5분 이상 머물러 보세요.'}
+                </Text>
+                <Text style={styles.body}>
+                  방문이 저장되면 여기에서 여행 사진을 붙일 수 있어요. 다시 찾은 곳은 같은 카드에
+                  모아 드려요.
+                </Text>
+                <Button
+                  title={recording ? '내 지도에서 확인' : '기록 방식 선택'}
+                  onPress={() => router.navigate(recording ? '/' : '/(tabs)/settings')}
+                />
+              </View>
+              <View style={styles.card}>
+                <Text style={styles.heading}>이전에 백업한 여행이 있나요?</Text>
+                <Text style={styles.body}>
+                  {guest
+                    ? '새 여행은 로그인 없이 이 기기에 기록할 수 있어요. 이전 기록을 받으려면 백업한 계정으로 로그인한 뒤 ‘기록 복원하기’를 눌러 주세요.'
+                    : '계정 화면에서 ‘기록 복원하기’를 누르면 백업한 방문과 사진을 이 기기로 받을 수 있어요.'}
+                </Text>
+                <Button
+                  title="계정과 백업 관리"
+                  secondary
+                  onPress={() => router.push('/account')}
+                />
+              </View>
             </View>
           )
         }
         renderItem={({ item: group }) => {
           const photo = group.photos[0];
+          const regionName = regionById.get(group.regionId)?.name ?? '기록한 지역';
           return (
             <View style={[styles.card, { marginBottom: 16 }]}>
               <View style={styles.row}>
-                <Text style={[styles.heading, { flexShrink: 1 }]}>
-                  {regionById.get(group.regionId)?.name ?? '기록한 지역'}
-                </Text>
+                <Text style={[styles.heading, { flexShrink: 1 }]}>{regionName}</Text>
                 {__DEV__ && group.visits.every((visit) => visit.source === 'development') && (
                   <Text style={styles.chipText}>개발 기록</Text>
                 )}
@@ -140,11 +173,13 @@ function RecordsList({ history, recording }: { history: RegionHistory[]; recordi
                 <Image
                   source={{ uri: photo.uri }}
                   style={{ height: 160, borderRadius: 12 }}
-                  accessibilityLabel="이 지역의 방문 사진"
+                  accessible
+                  accessibilityLabel={`${regionName} 대표 사진`}
                 />
               )}
               <Button
                 title="사진과 방문 내역 보기"
+                accessibilityLabel={`${regionName} 사진과 방문 내역 보기`}
                 secondary
                 onPress={() =>
                   router.push({ pathname: '/region/[id]', params: { id: group.regionId } })
