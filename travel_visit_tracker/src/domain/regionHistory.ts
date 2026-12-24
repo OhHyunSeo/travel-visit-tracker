@@ -1,4 +1,4 @@
-import type { Photo, Visit } from './types';
+import type { Photo, Region, Visit } from './types';
 
 export type RegionHistory = {
   regionId: string;
@@ -7,6 +7,27 @@ export type RegionHistory = {
   firstVisitedAt: number;
   lastVisitedAt: number;
 };
+
+export type HistoryFilter = 'all' | 'photos' | 'revisited';
+
+export function filterRegionHistory(
+  history: RegionHistory[],
+  regions: ReadonlyMap<string, Pick<Region, 'name' | 'sourceName'>>,
+  query: string,
+  filter: HistoryFilter,
+): RegionHistory[] {
+  const term = query.toLowerCase().replace(/\s+/g, '');
+  if (!term && filter === 'all') return history;
+  return history.filter((group) => {
+    if (filter === 'photos' && !group.photos.length) return false;
+    if (filter === 'revisited' && group.visits.length < 2) return false;
+    if (!term) return true;
+    const region = regions.get(group.regionId);
+    return [region?.name ?? '기록한 지역', region?.sourceName ?? ''].some((name) =>
+      name.toLowerCase().replace(/\s+/g, '').includes(term),
+    );
+  });
+}
 
 export function historyForRegion(
   regionId: string,

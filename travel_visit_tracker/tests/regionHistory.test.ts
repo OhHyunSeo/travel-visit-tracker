@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { groupRegionHistory, historyForRegion } from '../src/domain/regionHistory';
+import {
+  filterRegionHistory,
+  groupRegionHistory,
+  historyForRegion,
+} from '../src/domain/regionHistory';
 import { collectionStats } from '../src/domain/collection';
 import type { Photo, Visit } from '../src/domain/types';
 
@@ -17,6 +21,43 @@ const photo = (id: string, visitId: string, createdAt: number): Photo => ({
   visitId,
   createdAt,
   uri: `file:///${id}.jpg`,
+});
+
+describe('searching saved trips', () => {
+  const names = new Map([
+    ['A', { name: '서울 강서구', sourceName: 'Gangseo-gu' }],
+    ['B', { name: '부산 강서구', sourceName: 'Gangseo-gu' }],
+  ]);
+  const groups = groupRegionHistory(
+    [
+      visit('a', 'A', 200),
+      visit('a2', 'A', 300),
+      visit('b', 'B', 400),
+      { ...visit('removed', 'B', 450), deletedAt: 490 },
+      visit('legacy', 'C', 500),
+    ],
+    [photo('older', 'a', 210), photo('removed', 'removed', 470)],
+  );
+  it('finds both namesakes or one city without changing the latest-first order', () => {
+    expect(filterRegionHistory(groups, names, '   ', 'all')).toBe(groups);
+    for (const query of ['강서구', ' GANGSEO-gu '])
+      expect(filterRegionHistory(groups, names, query, 'all').map((g) => g.regionId)).toEqual([
+        'B',
+        'A',
+      ]);
+    expect(filterRegionHistory(groups, names, '서울강서', 'all')).toEqual([groups[2]]);
+    expect(filterRegionHistory(groups, names, '기록한 지역', 'all')).toEqual([groups[0]]);
+  });
+  it('filters whole regions, preserving photos on earlier visits and excluding removed visits', () => {
+    for (const mode of ['photos', 'revisited'] as const) {
+      const result = filterRegionHistory(groups, names, '강서', mode);
+      expect(result).toEqual([groups[2]]);
+      expect(result[0].photos[0].id).toBe('older');
+      expect(result[0].visits).toHaveLength(2);
+      expect(filterRegionHistory(groups, names, '부산', mode)).toEqual([]);
+    }
+    expect(groups).toHaveLength(3);
+  });
 });
 
 describe('region history', () => {
