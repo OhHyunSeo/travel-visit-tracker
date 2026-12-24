@@ -114,6 +114,16 @@ export default function AccountScreen() {
       ],
     );
   };
+  const notice = backupVisible ? app.transferNotice : null;
+  const sending = notice === 'photo';
+  const inProgress = sending ? app.photoBackupBusy : app.restoreBusy;
+  const transferMessage = sending
+    ? app.photoBackupBusy
+      ? '방문을 확인하고 사진을 전송하고 있습니다. 화면을 열어 두세요.'
+      : app.photoBackupMessage
+    : app.restoreBusy
+      ? '서버 기록과 사진을 받고 있습니다. 화면을 열어 두세요.'
+      : app.restoreMessage;
   if (viewingHeld)
     return (
       <SafeAreaView style={styles.screen}>
@@ -139,7 +149,11 @@ export default function AccountScreen() {
     );
   return (
     <SafeAreaView style={styles.screen}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+      <ScrollView
+        style={{ flex: 1 }}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.content}
+      >
         <Button title="지도로 돌아가기" secondary onPress={() => router.back()} />
         <Text style={styles.title}>내 기록 계정</Text>
         <Text style={styles.body}>
@@ -299,12 +313,7 @@ export default function AccountScreen() {
                   HEIC·WebP, 없는 파일과 전송 실패는 대기에 남습니다. 형식을 자동으로 바꾸거나
                   기기의 첨부본을 삭제하지 않습니다.
                 </Text>
-                {app.photoBackupBusy && (
-                  <Text style={styles.body}>
-                    방문을 확인하고 사진을 전송하고 있습니다. 화면을 열어 두세요.
-                  </Text>
-                )}
-                {app.photoBackupMessage && (
+                {notice !== 'photo' && app.photoBackupMessage && (
                   <Text style={styles.body}>{app.photoBackupMessage}</Text>
                 )}
                 <Button
@@ -361,12 +370,9 @@ export default function AccountScreen() {
                       : ' 기기의 변경사항이나 파일을 확인해 주세요.'}
                   </Text>
                 )}
-                {app.restoreBusy && (
-                  <Text style={styles.body}>
-                    서버 기록과 사진을 받고 있습니다. 화면을 열어 두세요.
-                  </Text>
+                {notice !== 'restore' && app.restoreMessage && (
+                  <Text style={styles.body}>{app.restoreMessage}</Text>
                 )}
-                {app.restoreMessage && <Text style={styles.body}>{app.restoreMessage}</Text>}
                 <Button
                   title={app.restoreBusy ? '기록 받는 중' : '기록 복원하기'}
                   disabled={
@@ -465,6 +471,25 @@ export default function AccountScreen() {
           </View>
         )}
       </ScrollView>
+      {notice && transferMessage && (
+        <View style={[styles.card, { maxHeight: '46%', marginHorizontal: 12, padding: 12 }]}>
+          <ScrollView
+            key={notice + (inProgress ? '-busy' : '-result')}
+            style={{ flexGrow: 0, flexShrink: 1 }}
+          >
+            <Text style={styles.text} accessibilityLiveRegion="polite" accessibilityRole="alert">
+              <Text style={{ color: colors.mint, fontWeight: '700' }}>
+                {sending ? '사진 백업' : '기록 복원'} {inProgress ? '진행 중' : '결과'}
+              </Text>
+              {'\n'}
+              {transferMessage}
+            </Text>
+          </ScrollView>
+          {!inProgress && (
+            <Button title="결과 닫기" secondary onPress={app.dismissTransferNotice} />
+          )}
+        </View>
+      )}
     </SafeAreaView>
   );
 }

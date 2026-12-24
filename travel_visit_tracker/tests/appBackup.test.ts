@@ -453,12 +453,34 @@ describe('visit backup app integration', () => {
 });
 
 describe('explicit manual photo backup app integration', () => {
+  it('keeps the latest confirmed result visible until dismissed or the owner changes', async () => {
+    await show(accountA);
+    const state = () => app.getState();
+    await state().backupPhotos(expectation(accountA));
+    await state().refresh();
+    expect(state().transferNotice).toBe('photo');
+    state().dismissTransferNotice();
+    expect(state().transferNotice).toBeNull();
+    expect(state().photoBackupMessage).toBe('사진 2개를 전송했습니다.');
+    await state().backupPhotos(expectation(accountA));
+    mocks.restoreRun.mockResolvedValueOnce({
+      ownerId: owner(accountA),
+      message: '복원을 마쳤습니다.',
+    });
+    await state().restoreRecords(expectation(accountA));
+    expect(state().transferNotice).toBe('restore');
+    expect(state().restoreMessage).toBe('복원을 마쳤습니다.');
+    await show(accountB);
+    expect(state().transferNotice).toBeNull();
+    expect(state().restoreMessage).toBeNull();
+  });
   it('never starts photo backup from refreshing or automatic visit backup', async () => {
     await show(accountA, backupState({ autoEnabled: true }));
     await app.getState().refresh();
     await app.getState().backupVisits(false);
     expect(mocks.run).toHaveBeenCalledTimes(1);
     expect(mocks.photoRun).not.toHaveBeenCalled();
+    expect(app.getState().transferNotice).toBeNull();
   });
   it('passes only the explicitly confirmed owner and token to photo backup', async () => {
     await show(accountA);
@@ -499,6 +521,7 @@ describe('explicit manual photo backup app integration', () => {
       pending.resolve({ ownerId: owner(accountA), message: 'old-account-private-result' });
       await uploading;
       expect(app.getState().photoBackupMessage).toBeNull();
+      expect(app.getState().transferNotice).toBeNull();
       expect(app.getState().photoBackupBusy).toBe(false);
       expect(app.getState().backupOwnerId).toBe(owner(latest));
     },
@@ -563,6 +586,7 @@ describe('manual record restoration in the app', () => {
     mocks.restoreRun.mockReturnValueOnce(pending.promise);
     const restoring = app.getState().restoreRecords(expectation(accountA));
     expect(app.getState().restoreBusy).toBe(true);
+    expect(app.getState().transferNotice).toBe('restore');
     await app.getState().restoreRecords(expectation(accountA));
     await app.getState().backupPhotos(expectation(accountA));
     await app.getState().backupVisits(true);
@@ -585,6 +609,7 @@ describe('manual record restoration in the app', () => {
       pending.resolve({ ownerId: owner(accountA), message: 'old account result' });
       await restoring;
       expect(app.getState().restoreMessage).toBeNull();
+      expect(app.getState().transferNotice).toBeNull();
       expect(app.getState().restoreBusy).toBe(false);
     },
   );

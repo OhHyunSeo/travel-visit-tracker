@@ -134,6 +134,8 @@ type State = AppSnapshot & {
   restore: RestoreState;
   restoreBusy: boolean;
   restoreMessage: string | null;
+  transferNotice: 'photo' | 'restore' | null;
+  dismissTransferNotice(): void;
   restoreRecords(expected: BackupExpectation): Promise<void>;
   initialize(mode?: StartupMode): Promise<void>;
   refresh(): Promise<void>;
@@ -194,6 +196,10 @@ export const useAppStore = create<State>((set, get) => {
     restore: emptyRestoreState,
     restoreBusy: false,
     restoreMessage: null,
+    transferNotice: null,
+    dismissTransferNotice: () => {
+      if (!get().photoBackupBusy && !get().restoreBusy) set({ transferNotice: null });
+    },
     clearError: () => set({ error: null }),
     refresh: async () => {
       const repository = await getRepository();
@@ -219,7 +225,12 @@ export const useAppStore = create<State>((set, get) => {
         restore: restoreState,
         backupOwnerId: repository.ownerId,
         ...(previous.backupOwnerId !== repository.ownerId
-          ? { backupMessage: null, photoBackupMessage: null, restoreMessage: null }
+          ? {
+              backupMessage: null,
+              photoBackupMessage: null,
+              restoreMessage: null,
+              transferNotice: null,
+            }
           : {}),
       });
     },
@@ -351,7 +362,7 @@ export const useAppStore = create<State>((set, get) => {
       )
         return;
       const expected = { ownerId: sessionOwner(session), token: session.token };
-      set({ photoBackupBusy: true, photoBackupMessage: null });
+      set({ photoBackupBusy: true, photoBackupMessage: null, transferNotice: 'photo' });
       let message: string | null = null;
       try {
         const result = await photoBackup.run(expected);
@@ -372,7 +383,7 @@ export const useAppStore = create<State>((set, get) => {
                 '사진 전송 상태를 다시 읽지 못했습니다. 대기 작업을 확인해 주세요.',
             });
         }
-        set({ photoBackupBusy: false });
+        set({ photoBackupBusy: false, transferNotice: get().photoBackupMessage ? 'photo' : null });
       }
     },
     restoreRecords: async (renderedAccount) => {
@@ -392,7 +403,7 @@ export const useAppStore = create<State>((set, get) => {
       )
         return;
       const expected = { ownerId: renderedAccount.ownerId, token: renderedAccount.token };
-      set({ restoreBusy: true, restoreMessage: null });
+      set({ restoreBusy: true, restoreMessage: null, transferNotice: 'restore' });
       let message: string | null = null;
       try {
         const result = await restore.run(expected);
@@ -411,7 +422,7 @@ export const useAppStore = create<State>((set, get) => {
               restoreMessage: '복원 상태를 다시 읽지 못했습니다. 기기의 기록을 확인해 주세요.',
             });
         }
-        set({ restoreBusy: false });
+        set({ restoreBusy: false, transferNotice: get().restoreMessage ? 'restore' : null });
       }
     },
     developmentVisit: (regionId) =>
