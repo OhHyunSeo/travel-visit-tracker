@@ -1,12 +1,13 @@
 import { useMemo } from 'react';
 import { Alert, Platform, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { regionById } from '../../src/data/regions';
 import { historyForRegion } from '../../src/domain/regionHistory';
 import { useAppStore } from '../../src/store/useAppStore';
 import { Button } from '../../src/ui/Button';
 import { RegionPhotos } from '../../src/ui/RegionPhotos';
+import { ScreenBackButton } from '../../src/ui/ScreenBackButton';
 import { colors, styles } from '../../src/ui/theme';
 export default function RegionScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -66,11 +67,7 @@ export default function RegionScreen() {
         heldPhotoIds={held}
         header={
           <View style={{ gap: 16, marginBottom: 16 }}>
-            <Button
-              title="지도로 돌아가기"
-              secondary
-              onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-            />
+            <ScreenBackButton />
             <Text style={styles.eyebrow}>A PIECE OF YOUR JOURNEY</Text>
             <Text style={styles.title}>{region?.name ?? '지역을 찾을 수 없습니다'}</Text>
             <Text style={styles.body}>

@@ -1,5 +1,35 @@
 import { sessionOwner, type Session } from '../services/authClient';
 import type { VisitBackupState } from '../storage/outbox';
+import type { RestoreState } from '../storage/restore';
+
+export function pendingRestoreNotice(session: Session | null, ownerId: string, state: RestoreState) {
+  if (!session || sessionOwner(session) !== ownerId) return null;
+  const { pendingVisits, pendingPhotos, blocked } = state;
+  if (!pendingVisits && !pendingPhotos) return null;
+  const counts = [
+    pendingVisits && `방문 ${pendingVisits}건`,
+    pendingPhotos && `사진 ${pendingPhotos}장`,
+  ].filter(Boolean).join(' · ');
+  return blocked
+    ? `복원 대기 · ${counts}\n이 중 ${blocked}건은 기기의 변경사항이나 파일을 확인해 주세요.`
+    : `복원 대기 · ${counts}`;
+}
+
+export function backupActivity(app: {
+  backupOwnerId: string;
+  transferOwnerId: string | null;
+  backupBusy: boolean;
+  photoBackupBusy: boolean;
+  restoreBusy: boolean;
+}) {
+  if (!app.backupBusy && !app.photoBackupBusy && !app.restoreBusy) return null;
+  if (app.transferOwnerId !== app.backupOwnerId) return 'previous';
+  if (app.backupBusy) return 'visit';
+  return app.photoBackupBusy ? 'photo' : 'restore';
+}
+
+export const previousTransferMessage =
+  '이전 작업을 마무리하고 있습니다. 끝나면 백업과 복원을 시작할 수 있습니다.';
 
 export function nextVisitCheck(backup: VisitBackupState) {
   if (!backup.autoEnabled || !backup.pendingVisits || backup.pauseReason || backup.nextAttemptAt === null)

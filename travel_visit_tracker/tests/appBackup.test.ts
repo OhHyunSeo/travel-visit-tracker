@@ -3,6 +3,7 @@ import type { Session } from '../src/services/authClient';
 import type { VisitBackupResult } from '../src/services/visitBackup';
 import type { VisitBackupState } from '../src/storage/outbox';
 import { emptyRestoreState } from '../src/storage/restore';
+import { backupActivity } from '../src/ui/backupSummary';
 import type { AppSnapshot } from '../src/domain/types';
 
 const mocks = vi.hoisted(() => ({
@@ -364,6 +365,64 @@ describe('visit backup app integration', () => {
     expect(mocks.run).not.toHaveBeenCalled();
     expect(app.getState().backupOwnerId).toBe(owner(accountA));
     expect(app.getState().backupBusy).toBe(false);
+  });
+
+  it.each(['visit', 'photo', 'restore'] as const)(
+    'keeps the lock without attributing a pending %s to the next account',
+    async (kind) => {
+      await show(accountA);
+      const pending = deferred<VisitBackupResult>();
+      const run = { visit: mocks.run, photo: mocks.photoRun, restore: mocks.restoreRun }[kind];
+      run.mockReturnValueOnce(pending.promise);
+      const state = app.getState;
+      const start = {
+        visit: () => state().backupVisits(true),
+        photo: () => state().backupPhotos(expectation(accountA)),
+        restore: () => state().restoreRecords(expectation(accountA)),
+      };
+      const running = start[kind]();
+      expect(backupActivity(state())).toBe(kind);
+      await state().refresh();
+      expect(backupActivity(state())).toBe(kind);
+
+      await show(null);
+      await show(accountB);
+      expect(backupActivity(state())).toBe('previous');
+      expect(state().transferNotice).toBeNull();
+      await state().backupVisits(true);
+      await state().backupPhotos(expectation(accountB));
+      await state().restoreRecords(expectation(accountB));
+      expect(mocks.run).toHaveBeenCalledTimes(kind === 'visit' ? 1 : 0);
+      expect(mocks.photoRun).toHaveBeenCalledTimes(kind === 'photo' ? 1 : 0);
+      expect(mocks.restoreRun).toHaveBeenCalledTimes(kind === 'restore' ? 1 : 0);
+
+      pending.resolve(completed(accountA));
+      await running;
+      expect(backupActivity(state())).toBeNull();
+      expect(state()).toMatchObject({
+        backupMessage: null,
+        photoBackupMessage: null,
+        restoreMessage: null,
+        transferNotice: null,
+      });
+      mocks.run.mockResolvedValueOnce(completed(accountB));
+      await state().backupVisits(true);
+      expect(state().backupMessage).toBe(completed(accountB).message);
+    },
+  );
+
+  it('does not reopen an old photo result after switching away and back', async () => {
+    await show(accountA);
+    const pending = deferred<{ ownerId: string; message: string }>();
+    mocks.photoRun.mockReturnValueOnce(pending.promise);
+    const running = app.getState().backupPhotos(expectation(accountA));
+    await show(accountB);
+    await show(accountA);
+    expect(backupActivity(app.getState())).toBe('previous');
+    pending.resolve({ ownerId: owner(accountA), message: 'old result' });
+    await running;
+    expect(app.getState()).toMatchObject({ transferNotice: null, photoBackupMessage: null });
+    expect(backupActivity(app.getState())).toBeNull();
   });
 
   it('ignores an old backup result after switching the displayed account', async () => {

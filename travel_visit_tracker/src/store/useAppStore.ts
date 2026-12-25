@@ -126,6 +126,7 @@ type State = AppSnapshot & {
   error: string | null;
   backup: VisitBackupState;
   backupOwnerId: string;
+  transferOwnerId: string | null;
   backupBusy: boolean;
   backupMessage: string | null;
   photoBackup: PhotoBackupState;
@@ -157,6 +158,8 @@ type State = AppSnapshot & {
   backupPhotos(expected: BackupExpectation): Promise<void>;
 };
 export const useAppStore = create<State>((set, get) => {
+  const canShowTransferResult = (expected: BackupExpectation) =>
+    get().transferOwnerId === expected.ownerId && matchesBackupAccount(expected);
   const action = async (
     operation: () => Promise<unknown>,
     fallback = '작업을 완료하지 못했습니다. 다시 시도해 주세요.',
@@ -188,6 +191,7 @@ export const useAppStore = create<State>((set, get) => {
     error: null,
     backup: initialBackup,
     backupOwnerId: 'guest',
+    transferOwnerId: null,
     backupBusy: false,
     backupMessage: null,
     photoBackup: { pendingPhotos: 0, backedUpPhotos: 0 },
@@ -226,6 +230,8 @@ export const useAppStore = create<State>((set, get) => {
         backupOwnerId: repository.ownerId,
         ...(previous.backupOwnerId !== repository.ownerId
           ? {
+              // Drop the old account's progress, but keep the lock until the request settles.
+              transferOwnerId: null,
               backupMessage: null,
               photoBackupMessage: null,
               restoreMessage: null,
@@ -318,7 +324,7 @@ export const useAppStore = create<State>((set, get) => {
             (state.connectionCheckAt === null || state.connectionCheckAt > Date.now())))
       )
         return;
-      set({ backupBusy: true, backupMessage: null });
+      set({ backupBusy: true, backupMessage: null, transferOwnerId: expected.ownerId });
       let message: string | null = null;
       try {
         const result = await visitBackup.run(manual);
@@ -335,12 +341,12 @@ export const useAppStore = create<State>((set, get) => {
       } finally {
         try {
           await get().refresh();
-          if (matchesBackupAccount(expected) && message) set({ backupMessage: message });
+          if (canShowTransferResult(expected) && message) set({ backupMessage: message });
         } catch {
-          if (matchesBackupAccount(expected))
+          if (canShowTransferResult(expected))
             set({ backupMessage: '전송 상태를 다시 읽지 못했습니다. 기기 기록을 확인해 주세요.' });
         }
-        set({ backupBusy: false });
+        set({ backupBusy: false, transferOwnerId: null });
       }
     },
     backupPhotos: async (renderedAccount) => {
@@ -362,7 +368,12 @@ export const useAppStore = create<State>((set, get) => {
       )
         return;
       const expected = { ownerId: sessionOwner(session), token: session.token };
-      set({ photoBackupBusy: true, photoBackupMessage: null, transferNotice: 'photo' });
+      set({
+        photoBackupBusy: true,
+        photoBackupMessage: null,
+        transferOwnerId: expected.ownerId,
+        transferNotice: 'photo',
+      });
       let message: string | null = null;
       try {
         const result = await photoBackup.run(expected);
@@ -375,15 +386,19 @@ export const useAppStore = create<State>((set, get) => {
       } finally {
         try {
           await get().refresh();
-          if (matchesBackupAccount(expected) && message) set({ photoBackupMessage: message });
+          if (canShowTransferResult(expected) && message) set({ photoBackupMessage: message });
         } catch {
-          if (matchesBackupAccount(expected))
+          if (canShowTransferResult(expected))
             set({
               photoBackupMessage:
                 '사진 전송 상태를 다시 읽지 못했습니다. 대기 작업을 확인해 주세요.',
             });
         }
-        set({ photoBackupBusy: false, transferNotice: get().photoBackupMessage ? 'photo' : null });
+        set({
+          photoBackupBusy: false,
+          transferOwnerId: null,
+          transferNotice: get().photoBackupMessage ? 'photo' : null,
+        });
       }
     },
     restoreRecords: async (renderedAccount) => {
@@ -403,7 +418,12 @@ export const useAppStore = create<State>((set, get) => {
       )
         return;
       const expected = { ownerId: renderedAccount.ownerId, token: renderedAccount.token };
-      set({ restoreBusy: true, restoreMessage: null, transferNotice: 'restore' });
+      set({
+        restoreBusy: true,
+        restoreMessage: null,
+        transferOwnerId: expected.ownerId,
+        transferNotice: 'restore',
+      });
       let message: string | null = null;
       try {
         const result = await restore.run(expected);
@@ -415,14 +435,18 @@ export const useAppStore = create<State>((set, get) => {
       } finally {
         try {
           await get().refresh();
-          if (matchesBackupAccount(expected) && message) set({ restoreMessage: message });
+          if (canShowTransferResult(expected) && message) set({ restoreMessage: message });
         } catch {
-          if (matchesBackupAccount(expected))
+          if (canShowTransferResult(expected))
             set({
               restoreMessage: '복원 상태를 다시 읽지 못했습니다. 기기의 기록을 확인해 주세요.',
             });
         }
-        set({ restoreBusy: false, transferNotice: get().restoreMessage ? 'restore' : null });
+        set({
+          restoreBusy: false,
+          transferOwnerId: null,
+          transferNotice: get().restoreMessage ? 'restore' : null,
+        });
       }
     },
     developmentVisit: (regionId) =>

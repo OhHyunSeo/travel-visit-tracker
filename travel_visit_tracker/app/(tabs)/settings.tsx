@@ -10,7 +10,7 @@ import { Button } from '../../src/ui/Button';
 import { colors, styles } from '../../src/ui/theme';
 import { router } from 'expo-router';
 import { useAuthStore } from '../../src/store/useAuthStore';
-import { backupSummary } from '../../src/ui/backupSummary';
+import { backupActivity, backupSummary, previousTransferMessage } from '../../src/ui/backupSummary';
 import { locationReception, recordingStatus } from '../../src/ui/recordingStatus';
 
 const modeLabels: Record<TrackingDiagnostics['collectorMode'], string> = {
@@ -28,6 +28,7 @@ export default function SettingsScreen() {
   const recording = recordingStatus(app);
   const auth = useAuthStore();
   const summary = backupSummary(auth.session, app.backupOwnerId, app.backup);
+  const activity = backupActivity(app);
   const [showPrivacy, setShowPrivacy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -164,12 +165,17 @@ export default function SettingsScreen() {
                   있습니다. ‘계정과 백업 관리’에서 확인하세요.
                 </Text>
               )}
-              {!summary.notice && (app.backupBusy || app.backupMessage) && (
+              {activity === 'previous' && (
                 <Text style={styles.body} accessibilityLiveRegion="polite">
-                  {app.backupBusy ? '방문 백업을 확인하고 있습니다.' : app.backupMessage}
+                  {previousTransferMessage}
                 </Text>
               )}
-              {!app.backupBusy && summary.nextCheckAt !== null && (
+              {!summary.notice && (activity === 'visit' || app.backupMessage) && (
+                <Text style={styles.body} accessibilityLiveRegion="polite">
+                  {activity === 'visit' ? '방문 백업을 확인하고 있습니다.' : app.backupMessage}
+                </Text>
+              )}
+              {activity !== 'visit' && summary.nextCheckAt !== null && (
                 <Text style={styles.body}>다음 백업 확인 · {formatTime(summary.nextCheckAt)}</Text>
               )}
               {summary.canRetry && Platform.OS !== 'web' && (
@@ -177,7 +183,7 @@ export default function SettingsScreen() {
                   <Text style={styles.body}>보낼 서버 · {auth.session.apiUrl}</Text>
                   <Button
                     title="방문 백업 다시 시도"
-                    disabled={app.busy || app.backupBusy || app.photoBackupBusy || app.restoreBusy}
+                    disabled={app.busy || activity !== null}
                     onPress={() => {
                       if (auth.session)
                         void app.backupVisits(true, {

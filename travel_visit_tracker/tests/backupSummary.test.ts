@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { sessionOwner, type Session } from '../src/services/authClient';
 import type { VisitBackupState } from '../src/storage/outbox';
-import { backupSummary } from '../src/ui/backupSummary';
+import { emptyRestoreState } from '../src/storage/restore';
+import { backupSummary, pendingRestoreNotice } from '../src/ui/backupSummary';
 
 const session: Session = {
   user: { id: 1, username: 'test', email: 'test@example.invalid' },
@@ -9,6 +10,16 @@ const session: Session = {
   token: 'synthetic',
 };
 const owner = sessionOwner(session);
+it('shows the remaining download only for the matching account until it finishes', () => {
+  const pending = { ...emptyRestoreState, pendingPhotos: 1 };
+  expect(pendingRestoreNotice(session, owner, pending)).toBe('복원 대기 · 사진 1장');
+  expect(pendingRestoreNotice(null, owner, pending)).toBeNull();
+  expect(pendingRestoreNotice(session, owner + '-other', pending)).toBeNull();
+  expect(pendingRestoreNotice(session, owner, emptyRestoreState)).toBeNull();
+  const blocked = { ...pending, pendingVisits: 2, blocked: 1 };
+  expect(pendingRestoreNotice(session, owner, blocked)).toContain('방문 2건 · 사진 1장\n이 중 1건');
+});
+
 const delayed: VisitBackupState = {
   autoEnabled: true,
   pendingVisits: 3,

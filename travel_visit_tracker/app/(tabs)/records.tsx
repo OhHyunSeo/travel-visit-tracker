@@ -10,6 +10,8 @@ import {
   type RegionHistory,
 } from '../../src/domain/regionHistory';
 import { useAppStore } from '../../src/store/useAppStore';
+import { useAuthStore } from '../../src/store/useAuthStore';
+import { pendingRestoreNotice } from '../../src/ui/backupSummary';
 import { Button } from '../../src/ui/Button';
 import { colors, styles } from '../../src/ui/theme';
 
@@ -20,7 +22,8 @@ const filters = [
 ] as const;
 
 export default function RecordsScreen() {
-  const { visits, photos, recording, backupOwnerId } = useAppStore();
+  const { visits, photos, recording, backupOwnerId, restore } = useAppStore();
+  const { session } = useAuthStore();
   const history = useMemo(() => groupRegionHistory(visits, photos), [visits, photos]);
   return (
     <RecordsList
@@ -28,6 +31,7 @@ export default function RecordsScreen() {
       history={history}
       recording={recording}
       guest={backupOwnerId === 'guest'}
+      restoreNotice={pendingRestoreNotice(session, backupOwnerId, restore)}
     />
   );
 }
@@ -36,13 +40,16 @@ function RecordsList({
   history,
   recording,
   guest,
+  restoreNotice,
 }: {
   history: RegionHistory[];
   recording: boolean;
   guest: boolean;
+  restoreNotice: string | null;
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<HistoryFilter>('all');
+  const openRestore = () => router.push({ pathname: '/account', params: { intent: 'restore' } });
   const results = useMemo(
     () => filterRegionHistory(history, regionById, query, filter),
     [history, query, filter],
@@ -66,6 +73,12 @@ function RecordsList({
           <View style={{ gap: 16, marginBottom: 16 }}>
             <Text style={styles.eyebrow}>YOUR FOOTPRINTS</Text>
             <Text style={styles.title}>여행의 기록</Text>
+            {restoreNotice && (
+              <View style={styles.card}>
+                <Text style={styles.body}>{restoreNotice}</Text>
+                <Button title="복원 대기 확인하기" secondary onPress={openRestore} />
+              </View>
+            )}
             {history.length > 0 && (
               <>
                 <TextInput
@@ -131,19 +144,21 @@ function RecordsList({
                   onPress={() => router.navigate(recording ? '/' : '/(tabs)/settings')}
                 />
               </View>
-              <View style={styles.card}>
-                <Text style={styles.heading}>이전에 백업한 여행이 있나요?</Text>
-                <Text style={styles.body}>
-                  {guest
-                    ? '새 여행은 로그인 없이 이 기기에 기록할 수 있어요. 이전 기록을 받으려면 백업한 계정으로 로그인한 뒤 ‘기록 복원하기’를 눌러 주세요.'
-                    : '계정 화면에서 ‘기록 복원하기’를 누르면 백업한 방문과 사진을 이 기기로 받을 수 있어요.'}
-                </Text>
-                <Button
-                  title="계정과 백업 관리"
-                  secondary
-                  onPress={() => router.push('/account')}
-                />
-              </View>
+              {!restoreNotice && (
+                <View style={styles.card}>
+                  <Text style={styles.heading}>이전에 백업한 여행이 있나요?</Text>
+                  <Text style={styles.body}>
+                    {guest
+                      ? '새 여행은 로그인 없이 이 기기에 기록할 수 있어요. 이전 기록을 받으려면 백업한 계정으로 로그인한 뒤 ‘기록 복원하기’를 눌러 주세요.'
+                      : '계정 화면에서 ‘기록 복원하기’를 누르면 백업한 방문과 사진을 이 기기로 받을 수 있어요.'}
+                  </Text>
+                  <Button
+                    title={guest ? '로그인하고 복원 준비하기' : '기록 복원 화면 열기'}
+                    secondary
+                    onPress={openRestore}
+                  />
+                </View>
+              )}
             </View>
           )
         }

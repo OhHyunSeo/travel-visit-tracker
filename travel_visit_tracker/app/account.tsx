@@ -1,19 +1,22 @@
 import { useEffect, useState } from 'react';
 import { Alert, BackHandler, Platform, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { useAuthStore } from '../src/store/useAuthStore';
 import { useAppStore, type BackupExpectation } from '../src/store/useAppStore';
 import { getRepository } from '../src/storage/database';
 import { sessionOwner } from '../src/services/authClient';
 import { Button } from '../src/ui/Button';
 import { RegionPhotos } from '../src/ui/RegionPhotos';
-import { nextVisitCheck } from '../src/ui/backupSummary';
+import { ScreenBackButton } from '../src/ui/ScreenBackButton';
+import { backupActivity, nextVisitCheck, previousTransferMessage } from '../src/ui/backupSummary';
 import { colors, styles } from '../src/ui/theme';
 
 export default function AccountScreen() {
   const auth = useAuthStore(),
     app = useAppStore();
+  const restoreFirst = useLocalSearchParams<{ intent?: string }>().intent === 'restore';
+  const loginFirst = restoreFirst && !auth.session?.token;
   const [signup, setSignup] = useState(false);
   const [apiUrl, setApiUrl] = useState(auth.session?.apiUrl ?? '');
   const [email, setEmail] = useState(auth.session?.user.email ?? '');
@@ -114,14 +117,17 @@ export default function AccountScreen() {
       ],
     );
   };
+  const activity = backupActivity(app);
+  const transferDisabled =
+    app.busy || activity !== null || !auth.session?.token || Platform.OS === 'web';
   const notice = backupVisible ? app.transferNotice : null;
   const sending = notice === 'photo';
-  const inProgress = sending ? app.photoBackupBusy : app.restoreBusy;
+  const inProgress = notice !== null && activity === notice;
   const transferMessage = sending
-    ? app.photoBackupBusy
+    ? inProgress
       ? '방문을 확인하고 사진을 전송하고 있습니다. 화면을 열어 두세요.'
       : app.photoBackupMessage
-    : app.restoreBusy
+    : inProgress
       ? '서버 기록과 사진을 받고 있습니다. 화면을 열어 두세요.'
       : app.restoreMessage;
   if (viewingHeld)
@@ -147,25 +153,163 @@ export default function AccountScreen() {
         />
       </SafeAreaView>
     );
+  const restoreCard = auth.session && (
+    <View style={styles.card}>
+      <Text style={styles.heading} accessibilityRole="header">
+        기록 복원
+      </Text>
+      {restoreFirst && (
+        <Text style={styles.body}>
+          {auth.session.user.email}
+          {'\n'}
+          {auth.session.apiUrl}
+        </Text>
+      )}
+      <Text style={styles.body}>
+        이 계정의 서버 기록을 기기에 받습니다. 이전에 받은 다운로드도 점검하고 손상되거나 없어진
+        파일은 새 사본으로 연결합니다. 기존 파일과 보내지 않은 변경은 보관합니다. 기기에만 보관된
+        기록은 다른 기기에서 받을 수 없습니다.
+      </Text>
+      {backupVisible ? (
+        <>
+          <Text style={styles.body}>
+            복원 대기 방문 {app.restore.pendingVisits}건, 사진 {app.restore.pendingPhotos}건
+          </Text>
+          {app.restore.uncheckedPhotos > 0 && (
+            <Text style={styles.body}>
+              이전에 받은 사진 {app.restore.uncheckedPhotos}개는 점검을 기다립니다. 복원을 눌러
+              이어서 확인할 수 있습니다.
+            </Text>
+          )}
+          {app.restore.damagedPhotos > 0 && (
+            <Text style={styles.body}>
+              없거나 손상된 다운로드 {app.restore.damagedPhotos}개를 다시 받아야 합니다. 이전 파일은
+              보관합니다.
+            </Text>
+          )}
+          {app.restore.blocked > 0 && (
+            <Text style={styles.body}>
+              대기 중 {app.restore.blocked}건은 이 기기에 보관 중입니다.
+              {held.size > 0
+                ? ' 삭제된 방문에 연결된 사진은 ‘사진 백업’에서 확인하세요.'
+                : ' 기기의 변경사항이나 파일을 확인해 주세요.'}
+            </Text>
+          )}
+          {notice !== 'restore' && app.restoreMessage && (
+            <Text style={styles.body}>{app.restoreMessage}</Text>
+          )}
+          <Button
+            title={activity === 'restore' ? '기록 받는 중' : '기록 복원하기'}
+            disabled={transferDisabled}
+            onPress={restoreRecords}
+          />
+        </>
+      ) : (
+        <Text style={styles.body}>이 계정의 복원 대기를 읽고 있습니다.</Text>
+      )}
+    </View>
+  );
+  const loginForm =
+    Platform.OS === 'web' ? (
+      <Text style={styles.body}>로그인과 안전한 토큰 보관은 휴대폰 앱에서 사용할 수 있습니다.</Text>
+    ) : (
+      <View style={styles.card}>
+        <Text style={styles.heading}>
+          {signup ? '계정 만들기' : auth.session ? '다시 로그인하거나 계정 바꾸기' : '로그인'}
+        </Text>
+        <TextInput
+          {...input}
+          accessibilityLabel="백업 서버 주소"
+          placeholder="https://서버 주소"
+          value={apiUrl}
+          onChangeText={setApiUrl}
+          keyboardType="url"
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+        {__DEV__ && (
+          <Text style={styles.body}>
+            개발 빌드에서는 로컬 HTTP 서버 주소를 사용할 수 있습니다. 출시용 연결은 HTTPS를
+            사용합니다.
+          </Text>
+        )}
+        <TextInput
+          {...input}
+          accessibilityLabel="이메일"
+          placeholder="이메일"
+          value={email}
+          onChangeText={setEmail}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          textContentType="username"
+        />
+        {signup && (
+          <TextInput
+            {...input}
+            accessibilityLabel="닉네임"
+            placeholder="닉네임"
+            value={username}
+            onChangeText={setUsername}
+          />
+        )}
+        <TextInput
+          {...input}
+          accessibilityLabel="비밀번호"
+          placeholder="비밀번호"
+          value={password}
+          onChangeText={setPassword}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          textContentType={signup ? 'newPassword' : 'password'}
+        />
+        <Button
+          title={signup ? '계정 만들기' : '로그인'}
+          disabled={
+            app.busy || !apiUrl.trim() || !email.trim() || !password || (signup && !username.trim())
+          }
+          onPress={() => {
+            void app
+              .signIn(apiUrl, email, password, signup ? username : undefined)
+              .finally(() => setPassword(''));
+          }}
+        />
+        <Button
+          title={signup ? '기존 계정으로 로그인' : '새 계정 만들기'}
+          secondary
+          disabled={app.busy}
+          onPress={() => setSignup(!signup)}
+        />
+      </View>
+    );
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView
+        key={loginFirst ? 'sign-in' : 'account'}
         style={{ flex: 1 }}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.content}
       >
-        <Button title="지도로 돌아가기" secondary onPress={() => router.back()} />
-        <Text style={styles.title}>내 기록 계정</Text>
-        <Text style={styles.body}>
-          로그인은 선택입니다. 로그인하지 않아도 방문을 기기에 기록할 수 있습니다. 계정을 바꾸면
-          자동 기록을 멈추고 해당 계정의 기록을 엽니다.
-        </Text>
-        <Text style={styles.body}>
-          계정의 방문 기록과 지원하는 사진을 서버로 보낼 수 있습니다. 사진은 별도 확인 후 수동으로
-          전송합니다. 서버에 보낸 방문과 JPEG, PNG 사진은 아래 기록 복원에서 받을 수 있습니다.
-          보내지 않은 기록과 지원하지 않는 사진은 기기에만 남습니다.
-        </Text>
+        <ScreenBackButton />
+        <Text style={styles.title}>{restoreFirst ? '백업한 기록 받기' : '내 기록 계정'}</Text>
+        {restoreFirst ? (
+          <Text style={styles.body}>
+            {loginFirst
+              ? '기록을 백업한 계정으로 로그인해 주세요. 로그인만으로는 복원이 시작되지 않습니다.'
+              : '계정과 서버를 확인한 뒤 ‘기록 복원하기’를 눌러 주세요.'}
+            {'\n'}계정을 바꾸면 자동 기록이 멈춥니다. 게스트 기록은 별도로 보관합니다.
+          </Text>
+        ) : (
+          <Text style={styles.body}>
+            로그인하지 않아도 이 기기에 방문을 기록할 수 있습니다. 계정을 바꾸면 자동 기록을 멈추고
+            해당 계정의 기록을 엽니다. 방문과 사진은 따로 백업하며 사진은 직접 확인한 뒤에만
+            보냅니다. 보내지 않은 기록과 지원하지 않는 사진은 기기에만 남습니다.
+          </Text>
+        )}
         {auth.notice && <Text style={styles.body}>{auth.notice}</Text>}
+        {loginFirst && loginForm}
+        {restoreFirst && !loginFirst && restoreCard}
         {auth.session && (
           <View style={styles.card}>
             <Text style={styles.heading}>{auth.session.user.username}</Text>
@@ -222,7 +366,7 @@ export default function AccountScreen() {
                     ? '아직 방문을 전송한 내역이 없습니다.'
                     : `마지막 방문 전송 완료: ${new Date(app.backup.lastSuccessAt).toLocaleString('ko-KR')}`}
                 </Text>
-                {app.backupBusy && (
+                {activity === 'visit' && (
                   <Text style={styles.body}>서버 연결과 방문 백업을 확인하고 있습니다.</Text>
                 )}
                 {app.backupMessage && <Text style={styles.body}>{app.backupMessage}</Text>}
@@ -239,15 +383,8 @@ export default function AccountScreen() {
                   </Text>
                 )}
                 <Button
-                  title={app.backupBusy ? '백업 확인 중' : '방문 백업하기'}
-                  disabled={
-                    app.busy ||
-                    app.backupBusy ||
-                    app.photoBackupBusy ||
-                    app.restoreBusy ||
-                    !auth.session.token ||
-                    Platform.OS === 'web'
-                  }
+                  title={activity === 'visit' ? '백업 확인 중' : '방문 백업하기'}
+                  disabled={transferDisabled}
                   onPress={() => {
                     if (auth.session)
                       void app.backupVisits(true, {
@@ -282,7 +419,7 @@ export default function AccountScreen() {
             <Text style={styles.body}>{auth.session.apiUrl}</Text>
             <Text style={styles.body}>
               앱에 보관된 JPEG·PNG 첨부본을 확인 후 전송합니다. 자동 방문 백업에는 사진이 포함되지
-              않습니다. 서버에 보낸 기록은 아래 기록 복원에서 받을 수 있습니다.
+              않습니다. 서버에 보낸 기록은 ‘기록 복원’에서 받을 수 있습니다.
             </Text>
             {backupVisible ? (
               <>
@@ -317,17 +454,12 @@ export default function AccountScreen() {
                   <Text style={styles.body}>{app.photoBackupMessage}</Text>
                 )}
                 <Button
-                  title={app.photoBackupBusy ? '사진 전송 중' : '사진 백업하기'}
+                  title={activity === 'photo' ? '사진 전송 중' : '사진 백업하기'}
                   disabled={
-                    app.busy ||
-                    app.backupBusy ||
-                    app.photoBackupBusy ||
-                    app.restoreBusy ||
+                    transferDisabled ||
                     (app.photoBackup.pendingPhotos > 0 &&
                       held.size + app.restore.unverifiedPhotoIds.length >=
-                        app.photoBackup.pendingPhotos) ||
-                    !auth.session.token ||
-                    Platform.OS === 'web'
+                        app.photoBackup.pendingPhotos)
                   }
                   onPress={sendPhotos}
                 />
@@ -337,140 +469,14 @@ export default function AccountScreen() {
             )}
           </View>
         )}
-        {auth.session && (
-          <View style={styles.card}>
-            <Text style={styles.heading}>기록 복원</Text>
-            <Text style={styles.body}>
-              이 계정의 서버 기록을 기기에 받습니다. 이전에 받은 다운로드도 점검하고 손상되거나
-              없어진 파일은 새 사본으로 연결합니다. 기존 파일과 보내지 않은 변경은 보관합니다.
-              기기에만 보관된 기록은 다른 기기에서 받을 수 없습니다.
-            </Text>
-            {backupVisible ? (
-              <>
-                <Text style={styles.body}>
-                  복원 대기 방문 {app.restore.pendingVisits}건, 사진 {app.restore.pendingPhotos}건
-                </Text>
-                {app.restore.uncheckedPhotos > 0 && (
-                  <Text style={styles.body}>
-                    이전에 받은 사진 {app.restore.uncheckedPhotos}개는 점검을 기다립니다. 복원을
-                    눌러 이어서 확인할 수 있습니다.
-                  </Text>
-                )}
-                {app.restore.damagedPhotos > 0 && (
-                  <Text style={styles.body}>
-                    없거나 손상된 다운로드 {app.restore.damagedPhotos}개를 다시 받아야 합니다. 이전
-                    파일은 보관합니다.
-                  </Text>
-                )}
-                {app.restore.blocked > 0 && (
-                  <Text style={styles.body}>
-                    대기 중 {app.restore.blocked}건은 이 기기에 보관 중입니다.
-                    {held.size > 0
-                      ? ' 삭제된 방문에 연결된 사진은 위의 ‘사진 백업’에서 확인하세요.'
-                      : ' 기기의 변경사항이나 파일을 확인해 주세요.'}
-                  </Text>
-                )}
-                {notice !== 'restore' && app.restoreMessage && (
-                  <Text style={styles.body}>{app.restoreMessage}</Text>
-                )}
-                <Button
-                  title={app.restoreBusy ? '기록 받는 중' : '기록 복원하기'}
-                  disabled={
-                    app.busy ||
-                    app.backupBusy ||
-                    app.photoBackupBusy ||
-                    app.restoreBusy ||
-                    !auth.session.token ||
-                    Platform.OS === 'web'
-                  }
-                  onPress={restoreRecords}
-                />
-              </>
-            ) : (
-              <Text style={styles.body}>이 계정의 복원 대기를 읽고 있습니다.</Text>
-            )}
-          </View>
-        )}
-        {Platform.OS === 'web' ? (
-          <Text style={styles.body}>
-            로그인과 안전한 토큰 보관은 휴대폰 앱에서 사용할 수 있습니다.
-          </Text>
-        ) : (
-          <View style={styles.card}>
-            <Text style={styles.heading}>
-              {signup ? '계정 만들기' : auth.session ? '다시 로그인하거나 계정 바꾸기' : '로그인'}
-            </Text>
-            <TextInput
-              {...input}
-              accessibilityLabel="백업 서버 주소"
-              placeholder="https://서버 주소"
-              value={apiUrl}
-              onChangeText={setApiUrl}
-              keyboardType="url"
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            {__DEV__ && (
-              <Text style={styles.body}>
-                개발 빌드에서는 로컬 HTTP 서버 주소를 사용할 수 있습니다. 출시용 연결은 HTTPS를
-                사용합니다.
-              </Text>
-            )}
-            <TextInput
-              {...input}
-              accessibilityLabel="이메일"
-              placeholder="이메일"
-              value={email}
-              onChangeText={setEmail}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoCorrect={false}
-              textContentType="username"
-            />
-            {signup && (
-              <TextInput
-                {...input}
-                accessibilityLabel="닉네임"
-                placeholder="닉네임"
-                value={username}
-                onChangeText={setUsername}
-              />
-            )}
-            <TextInput
-              {...input}
-              accessibilityLabel="비밀번호"
-              placeholder="비밀번호"
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-              textContentType={signup ? 'newPassword' : 'password'}
-            />
-            <Button
-              title={signup ? '계정 만들기' : '로그인'}
-              disabled={
-                app.busy ||
-                !apiUrl.trim() ||
-                !email.trim() ||
-                !password ||
-                (signup && !username.trim())
-              }
-              onPress={() => {
-                void app
-                  .signIn(apiUrl, email, password, signup ? username : undefined)
-                  .finally(() => setPassword(''));
-              }}
-            />
-            <Button
-              title={signup ? '기존 계정으로 로그인' : '새 계정 만들기'}
-              secondary
-              disabled={app.busy}
-              onPress={() => setSignup(!signup)}
-            />
-          </View>
-        )}
+        {(!restoreFirst || loginFirst) && restoreCard}
+        {!loginFirst && loginForm}
       </ScrollView>
+      {backupVisible && activity === 'previous' && (
+        <Text style={[styles.body, { margin: 12 }]} accessibilityLiveRegion="polite">
+          {previousTransferMessage}
+        </Text>
+      )}
       {notice && transferMessage && (
         <View style={[styles.card, { maxHeight: '46%', marginHorizontal: 12, padding: 12 }]}>
           <ScrollView
