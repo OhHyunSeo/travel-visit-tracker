@@ -4,15 +4,20 @@ import type { RestoreState } from '../storage/restore';
 
 export function pendingRestoreNotice(session: Session | null, ownerId: string, state: RestoreState) {
   if (!session || sessionOwner(session) !== ownerId) return null;
-  const { pendingVisits, pendingPhotos, blocked } = state;
-  if (!pendingVisits && !pendingPhotos) return null;
-  const counts = [
-    pendingVisits && `방문 ${pendingVisits}건`,
-    pendingPhotos && `사진 ${pendingPhotos}장`,
-  ].filter(Boolean).join(' · ');
-  return blocked
-    ? `복원 대기 · ${counts}\n이 중 ${blocked}건은 기기의 변경사항이나 파일을 확인해 주세요.`
-    : `복원 대기 · ${counts}`;
+  const { pendingVisits, pendingPhotos, blocked, damagedPhotos, uncheckedPhotos } = state;
+  const lines: string[] = [];
+  if (pendingVisits || pendingPhotos) {
+    const counts = [
+      pendingVisits && `방문 ${pendingVisits}건`,
+      pendingPhotos && `사진 ${pendingPhotos}장`,
+    ].filter(Boolean).join(' · ');
+    lines.push(`복원 대기 · ${counts}`);
+    if (blocked) lines.push(`이 중 ${blocked}건은 기기의 변경사항이나 파일을 확인해 주세요.`);
+  }
+  // A repair can already be in the download queue. Do not add these counts together.
+  if (damagedPhotos) lines.push(`다시 받을 사진 ${damagedPhotos}장`);
+  if (uncheckedPhotos) lines.push(`받은 사진 ${uncheckedPhotos}장 점검 대기`);
+  return lines.join('\n') || null;
 }
 
 export function backupActivity(app: {

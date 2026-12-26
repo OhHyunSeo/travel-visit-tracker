@@ -93,7 +93,13 @@ it('places restore first from records and waits for explicit confirmation', () =
 
 it.each(['guest', 'expired'])('places login first when the session is %s', (kind) => {
   auth.session = kind === 'guest' ? null : { ...session, token: null };
-  render();
+  const text = render();
+  if (kind === 'expired') {
+    expect(text).toContain('로그인 정보가 만료됐습니다.');
+    expect(text.indexOf('만료')).toBeLessThan(text.indexOf('다시 로그인'));
+  } else {
+    expect(text).not.toContain('만료');
+  }
   expect([...buttons.keys()].slice(0, 2)).toEqual(['뒤로 가기', '로그인']);
   expect(buttons.get('기록 복원하기')?.disabled ?? true).toBe(true);
   expect(app.restoreRecords).not.toHaveBeenCalled();

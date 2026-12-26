@@ -772,18 +772,40 @@ describe('account scope and explicit guest transfer', () => {
     expect(await account.importGuestRecords()).toEqual({ visits: 0, photos: 0 });
     expect((await account.snapshot(false)).pending).toBe(2);
   });
-  it('preserves deletion markers and their pending operations during transfer', async () => {
+  it('preserves deleted guest visits and both queued operations outside the importing account', async () => {
     await record();
     await repository.deleteVisit('session-A-visit', 'delete-operation', initial + 500000);
     await repository.setRecording(false);
+    const queue = () => db.prepare("SELECT * FROM outbox WHERE owner_id='guest' ORDER BY id").all();
+    const saved = queue();
+    expect(saved).toHaveLength(2);
     const account = new Repository(connection, 'account:test:1');
     await account.activateOwner();
-    await account.importGuestRecords();
+    expect(await account.importGuestRecords()).toEqual({ visits: 0, photos: 0 });
     expect((await account.snapshot(false)).visits).toEqual([]);
-    expect((await account.snapshot(false)).pending).toBe(2);
+    expect(await account.pendingVisitOperations()).toEqual([]);
+    expect(queue()).toEqual(saved);
     expect(
       db.prepare('SELECT owner_id,deleted_at FROM visits WHERE id=?').get('session-A-visit'),
-    ).toEqual({ owner_id: account.ownerId, deleted_at: initial + 500000 });
+    ).toEqual({ owner_id: 'guest', deleted_at: initial + 500000 });
+  });
+  it('ignores collisions on a deleted guest visit while importing the visible visit', async () => {
+    await record();
+    await repository.deleteVisit('session-A-visit', 'delete-operation', initial + 500000);
+    await repository.setRecording(false);
+    await record(repository, 'second', 'B');
+    await repository.setRecording(false);
+    const account = new Repository(connection, 'account:test:1');
+    await account.activateOwner();
+    await record(account);
+    await account.setRecording(false);
+    expect(await account.importGuestRecords()).toEqual({ visits: 1, photos: 0 });
+    expect((await account.pendingVisitOperations()).map((op) => op.entityId).sort()).toEqual([
+      'second-visit', 'session-A-visit',
+    ]);
+    expect((await account.snapshot(false)).visits).toHaveLength(2);
+    expect((await repository.snapshot(false)).pending).toBe(2);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
   it('rolls back photo and outbox transfer when the destination already has the same session', async () => {
     await record();

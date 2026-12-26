@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RestoreCoordinator } from '../src/services/restore';
+import { pendingRestoreNotice } from '../src/ui/backupSummary';
 import { RestoreClient, RestoreFileError } from '../src/services/restoreSync';
 import type {
   RemotePhoto,
@@ -375,7 +376,9 @@ describe('rechecking and repairing already restored photos', () => {
     files.set(original, new Uint8Array());
     failDownload = true;
     expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 1 });
-    expect(await f.repo.restoration.state()).toMatchObject({ damagedPhotos: 1 });
+    const state = await f.repo.restoration.state();
+    expect(state).toMatchObject({ damagedPhotos: 1, pendingPhotos: 1 });
+    expect(pendingRestoreNotice(session, owner, state)).toContain('다시 받을 사진 1장');
     stage.mockRejectedValueOnce(new RestoreFileError('storage'));
     expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 1 });
     expect(files.get(original)).toEqual(new Uint8Array());
@@ -427,7 +430,10 @@ it('persists a bounded integrity scan and reports unchecked migrated files inste
   const first = await coordinator.run(consent);
   expect(first).toMatchObject({ checked: 20, downloaded: 0 });
   expect(first.message).toContain('20개는 다음 실행');
-  expect(await f.repo.restoration.state()).toMatchObject({ uncheckedPhotos: 20, verifyScan: 20 });
+  const state = await f.repo.restoration.state();
+  expect(state).toMatchObject({ uncheckedPhotos: 20, verifyScan: 20, pendingPhotos: 0, pendingVisits: 0 });
+  expect(pendingRestoreNotice(session, owner, state)).toBe('받은 사진 20장 점검 대기');
   expect(await coordinator.run(consent)).toMatchObject({ checked: 20, downloaded: 0 });
   expect(await f.repo.restoration.state()).toMatchObject({ uncheckedPhotos: 0 });
+  expect(pendingRestoreNotice(session, owner, await f.repo.restoration.state())).toBeNull();
 });

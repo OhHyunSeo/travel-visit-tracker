@@ -295,9 +295,11 @@ export default function AccountScreen() {
         <Text style={styles.title}>{restoreFirst ? '백업한 기록 받기' : '내 기록 계정'}</Text>
         {restoreFirst ? (
           <Text style={styles.body}>
-            {loginFirst
-              ? '기록을 백업한 계정으로 로그인해 주세요. 로그인만으로는 복원이 시작되지 않습니다.'
-              : '계정과 서버를 확인한 뒤 ‘기록 복원하기’를 눌러 주세요.'}
+            {!loginFirst
+              ? '계정과 서버를 확인한 뒤 ‘기록 복원하기’를 눌러 주세요.'
+              : auth.session
+                ? '로그인 정보가 만료됐습니다. 복원을 이어가려면 같은 계정으로 다시 로그인해 주세요.'
+                : '기록을 백업한 계정으로 로그인해 주세요. 로그인만으로는 복원이 시작되지 않습니다.'}
             {'\n'}계정을 바꾸면 자동 기록이 멈춥니다. 게스트 기록은 별도로 보관합니다.
           </Text>
         ) : (

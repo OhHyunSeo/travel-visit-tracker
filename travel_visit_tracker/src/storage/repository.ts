@@ -45,6 +45,15 @@ type StoredPhotoFingerprint = {
   byte_length: number;
   mime_type: string;
 };
+// Only records counted in the import prompt may enter an account's backup queue.
+// Keep both the original operation and deletion of an already deleted visit with the guest.
+const guestVisits = "owner_id='guest' AND source='gps' AND deleted_at IS NULL";
+const guestPhotos = `owner_id='guest' AND visit_id IN (SELECT id FROM visits WHERE ${guestVisits})`;
+const guestOperations = `owner_id='guest' AND (
+  (entity_type='visit' AND entity_id IN (SELECT id FROM visits WHERE ${guestVisits})) OR
+  (entity_type='photo' AND entity_id IN (SELECT id FROM photos WHERE ${guestPhotos}))
+)`;
+
 export class Repository {
   readonly restoration: RestoreRepository;
   constructor(
@@ -127,16 +136,17 @@ export class Repository {
       );
     });
   }
+  private async countGuestRecords() {
+    const visits = await this.db.first<{ count: number }>(
+      `SELECT count(*) AS count FROM visits WHERE ${guestVisits}`,
+    );
+    const photos = await this.db.first<{ count: number }>(
+      `SELECT count(*) AS count FROM photos WHERE ${guestPhotos}`,
+    );
+    return { visits: visits?.count ?? 0, photos: photos?.count ?? 0 };
+  }
   async guestRecordCounts(): Promise<{ visits: number; photos: number }> {
-    return this.serialize(async () => {
-      const visits = await this.db.first<{ count: number }>(
-        "SELECT count(*) AS count FROM visits WHERE owner_id='guest' AND source='gps' AND deleted_at IS NULL",
-      );
-      const photos = await this.db.first<{ count: number }>(
-        "SELECT count(*) AS count FROM photos p JOIN visits v ON v.id=p.visit_id AND v.owner_id=p.owner_id WHERE p.owner_id='guest' AND v.source='gps' AND v.deleted_at IS NULL",
-      );
-      return { visits: visits?.count ?? 0, photos: photos?.count ?? 0 };
-    });
+    return this.serialize(() => this.countGuestRecords());
   }
   async importGuestRecords(): Promise<{ visits: number; photos: number }> {
     if (this.ownerId === 'guest') throw new UserFacingError('먼저 로그인해 주세요.');
@@ -147,16 +157,16 @@ export class Repository {
       );
       if (!active || JSON.parse(active.value) !== this.ownerId)
         throw new UserFacingError('현재 계정이 바뀌었습니다. 기록을 다시 확인해 주세요.');
-      const visits = await this.db.first<{ count: number }>(
-        "SELECT count(*) AS count FROM visits WHERE owner_id='guest' AND source='gps' AND deleted_at IS NULL",
-      );
-      const photos = await this.db.first<{ count: number }>(
-        "SELECT count(*) AS count FROM photos p JOIN visits v ON v.id=p.visit_id AND v.owner_id=p.owner_id WHERE p.owner_id='guest' AND v.source='gps' AND v.deleted_at IS NULL",
-      );
+      const counts = await this.countGuestRecords();
+      if (!counts.visits) return counts;
       const collision = await this.db.first<{ conflict: number }>(
-        `SELECT 1 AS conflict FROM visits g JOIN visits a ON a.owner_id=? AND (a.id=g.id OR a.session_id=g.session_id) WHERE g.owner_id='guest' AND g.source='gps'
-UNION ALL SELECT 1 FROM photos g JOIN visits v ON v.id=g.visit_id AND v.owner_id=g.owner_id JOIN photos a ON a.owner_id=? AND a.id=g.id WHERE g.owner_id='guest' AND v.source='gps'
-UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHERE g.owner_id='guest' AND ((g.entity_type='visit' AND g.entity_id IN (SELECT id FROM visits WHERE owner_id='guest' AND source='gps')) OR (g.entity_type='photo' AND g.entity_id IN (SELECT p.id FROM photos p JOIN visits v ON v.id=p.visit_id AND v.owner_id=p.owner_id WHERE p.owner_id='guest' AND v.source='gps'))) LIMIT 1`,
+        `SELECT 1 AS conflict FROM (SELECT id,session_id FROM visits WHERE ${guestVisits}) g
+           JOIN visits a ON a.owner_id=? AND (a.id=g.id OR a.session_id=g.session_id)
+         UNION ALL SELECT 1 FROM photos WHERE owner_id=?
+           AND id IN (SELECT id FROM photos WHERE ${guestPhotos})
+         UNION ALL SELECT 1 FROM outbox WHERE owner_id=?
+           AND id IN (SELECT id FROM outbox WHERE ${guestOperations})
+         LIMIT 1`,
         this.ownerId,
         this.ownerId,
         this.ownerId,
@@ -165,16 +175,10 @@ UNION ALL SELECT 1 FROM outbox g JOIN outbox a ON a.owner_id=? AND a.id=g.id WHE
         throw new UserFacingError(
           '같은 식별자의 기록이 이미 있어 가져오기를 멈췄습니다. 양쪽 기록을 보존했습니다.',
         );
-      await this.db.run(
-        "UPDATE outbox SET owner_id=? WHERE owner_id='guest' AND ((entity_type='visit' AND entity_id IN (SELECT id FROM visits WHERE owner_id='guest' AND source='gps')) OR (entity_type='photo' AND entity_id IN (SELECT p.id FROM photos p JOIN visits v ON v.id=p.visit_id AND v.owner_id=p.owner_id WHERE p.owner_id='guest' AND v.source='gps')))",
-        this.ownerId,
-      );
+      await this.db.run(`UPDATE outbox SET owner_id=? WHERE ${guestOperations}`, this.ownerId);
       // Composite FKs move photos and their frozen metadata with the parent visit.
-      await this.db.run(
-        "UPDATE visits SET owner_id=? WHERE owner_id='guest' AND source='gps'",
-        this.ownerId,
-      );
-      return { visits: visits?.count ?? 0, photos: photos?.count ?? 0 };
+      await this.db.run(`UPDATE visits SET owner_id=? WHERE ${guestVisits}`, this.ownerId);
+      return counts;
     });
   }
   private async requireActiveAccount(): Promise<void> {

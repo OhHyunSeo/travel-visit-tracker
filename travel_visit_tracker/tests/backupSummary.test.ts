@@ -10,6 +10,16 @@ const session: Session = {
   token: 'synthetic',
 };
 const owner = sessionOwner(session);
+it.each([
+  [{ uncheckedPhotos: 2 }, '받은 사진 2장 점검 대기'],
+  [{ damagedPhotos: 1 }, '다시 받을 사진 1장'],
+] as const)('shows remaining file work without pending server rows (%o)', (counts, label) => {
+  const state = { ...emptyRestoreState, ...counts };
+  expect(pendingRestoreNotice(session, owner, state)).toBe(label);
+  expect(pendingRestoreNotice(null, owner, state)).toBeNull();
+  expect(pendingRestoreNotice(session, owner + '-other', state)).toBeNull();
+});
+
 it('shows the remaining download only for the matching account until it finishes', () => {
   const pending = { ...emptyRestoreState, pendingPhotos: 1 };
   expect(pendingRestoreNotice(session, owner, pending)).toBe('복원 대기 · 사진 1장');

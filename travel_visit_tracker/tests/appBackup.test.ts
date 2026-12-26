@@ -529,6 +529,9 @@ describe('explicit manual photo backup app integration', () => {
     await state().restoreRecords(expectation(accountA));
     expect(state().transferNotice).toBe('restore');
     expect(state().restoreMessage).toBe('복원을 마쳤습니다.');
+    state().dismissTransferNotice();
+    expect(state().transferNotice).toBeNull();
+    expect(state().restoreMessage).toBe('복원을 마쳤습니다.');
     await show(accountB);
     expect(state().transferNotice).toBeNull();
     expect(state().restoreMessage).toBeNull();

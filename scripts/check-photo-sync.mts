@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer, type Server } from "node:http";
 import { advanceDwell } from "../travel_visit_tracker/src/domain/dwell.ts";
+import { groupRegionHistory } from "../travel_visit_tracker/src/domain/regionHistory.ts";
 import type { Photo } from "../travel_visit_tracker/src/domain/types.ts";
 import {
   AuthClient,
@@ -1035,6 +1036,138 @@ try {
   assert.equal((await restoredRepository().snapshot(false)).visits.length, 1);
   assert.equal((await restoredRepository().snapshot(false)).photos.length, 2);
   assert.deepEqual(await readFile(fileURLToPath(localPhoto.uri)), otherPng);
+
+  // AT-18: start with an empty account, then repeat with C's existing deletion
+  // and held attachment in the same region on the receiving device.
+  const emptyAccount = await auth.signIn(
+    apiUrl,
+    "photo-guest-import@example.test",
+    "synthetic-guest-import-password",
+    "Synthetic guest import",
+  );
+  const guest = await repositoryForOwner("guest");
+  await guest.activateOwner();
+  repository = guest;
+  const developmentId = randomUUID();
+  await guest.developmentVisit(regionId, developmentId, epoch + 11000000);
+  const developmentPhoto = await addPhoto(developmentId, "png", otherPng);
+  for (const account of [emptyAccount, accountC]) {
+    const automatic = account === accountC;
+    const owner = sessionOwner(account);
+    const target = await repositoryForOwner(owner);
+    await target.activateOwner();
+    await target.setVisitBackupEnabled(automatic);
+    session = null;
+    repository = guest;
+    await guest.activateOwner();
+    const start = epoch + (automatic ? 16000000 : 12000000);
+    clock = start + 3000000;
+    photoTime = start + 2000000;
+    const firstId = await seedVisit(start);
+    const firstFile = await addPhoto(firstId, "png", png);
+    const returnId = await seedVisit(start + 1000000);
+    const returnFile = await addPhoto(returnId, "png", otherPng);
+    const attachments = [firstFile, returnFile];
+    const expected = { visits: 2, photos: 2 };
+    assert.deepEqual(await guest.guestRecordCounts(), expected);
+    assert.equal((await guest.snapshot(true)).visits.length, 3);
+    assert.equal((await guest.snapshot(false)).visits.length, 2);
+    session = account;
+    repository = target;
+    await target.activateOwner();
+    assert.deepEqual(await target.importGuestRecords(), expected);
+    assert.deepEqual(await target.importGuestRecords(), { visits: 0, photos: 0 });
+    const remaining = await guest.snapshot(true);
+    assert.deepEqual(remaining.visits.map((v) => v.id), [developmentId]);
+    assert.deepEqual(remaining.photos.map((p) => p.id), [developmentPhoto.photo.id]);
+    assert.equal(remaining.pending, 0);
+    const assertQueue = async (visits: number, photos: number) => {
+      const state = await target.visitBackupState();
+      assert.equal(state.autoEnabled, automatic);
+      assert.equal(state.pendingVisits, visits);
+      assert.equal(state.pendingPhotos, photos);
+      for (const { photo } of attachments) {
+        const metadata = photoMetadata(photo.id, owner);
+        if (photos) assert.equal(metadata, undefined);
+        else assert.ok(metadata.uploaded_at);
+      }
+    };
+    await assertQueue(2, 2);
+    const sentBefore = requests.length;
+    const autoCheck = await visitBackup.run(false);
+    assert.equal(autoCheck.acknowledged, automatic ? 2 : 0);
+    assert.equal(autoCheck.skipped, !automatic);
+    await assertQueue(automatic ? 0 : 2, 2);
+    assert.equal(requests.length, sentBefore);
+    assert.equal((await coordinator().run(consent(account))).acknowledged, 2);
+    await assertQueue(0, 0);
+    assert.equal(requests.length - sentBefore, 2);
+    const serverVisits = await backend.db.all(
+      "SELECT id FROM visits WHERE user_id=? AND deleted_at IS NULL AND source='gps' ORDER BY confirmed_at DESC",
+      [account.user.id],
+    );
+    assert.deepEqual(serverVisits.map((row: { id: string }) => row.id), [returnId, firstId]);
+
+    restoreSession = account;
+    const receiving = restoredRepository();
+    await receiving.activateOwner();
+    const before = restoreDownloads;
+    assert.equal((await restore().run(consent(account))).downloaded, 2);
+    assert.equal((await restore().run(consent(account))).downloaded, 0);
+    assert.equal(restoreDownloads - before, 2);
+    const snapshot = await receiving.snapshot(false);
+    const history = groupRegionHistory(snapshot.visits, snapshot.photos);
+    assert.equal(history.length, 1);
+    assert.deepEqual(history[0].visits.map((v) => v.id),
+      automatic ? [returnId, firstId, multiVisit] : [returnId, firstId]);
+    assert.equal(snapshot.photos.length, automatic ? 4 : 2);
+    for (const { photo, filename } of attachments) {
+      const copy = snapshot.photos.find((p) => p.id === photo.id);
+      assert.equal(copy?.visitId, photo.visitId);
+      assert.ok(copy && restoredPhotoUri(copy.uri));
+      assert.deepEqual(await readFile(join(restoreFiles, copy.uri.split("/").at(-1)!)),
+        await readFile(filename));
+    }
+    const restored = await receiving.restoration.state();
+    assert.equal(restored.pendingVisits, automatic ? 1 : 0);
+    assert.equal(restored.pendingPhotos, 0);
+    assert.deepEqual(restored.heldPhotoIds, automatic ? [localPhoto.id] : []);
+    assert.deepEqual((await receiving.pendingPhotoOperations()).map((op) => op.id),
+      automatic ? [unsent.id] : []);
+    assert.equal(snapshot.pending, automatic ? 1 : 0);
+  }
+  assert.deepEqual(await readFile(fileURLToPath(localPhoto.uri)), otherPng);
+  assert.deepEqual(await readFile(developmentPhoto.filename), otherPng);
+  // Only the visible visit is shown in the import confirmation. An earlier
+  // deleted guest visit must not reach the account, even as a pair of operations.
+  session = null;
+  repository = guest;
+  await guest.activateOwner();
+  const discardedId = await seedVisit(epoch + 20000000);
+  await guest.deleteVisit(discardedId, randomUUID(), epoch + 20500000);
+  const guestQueue = () => database!.prepare(
+    "SELECT * FROM outbox WHERE owner_id='guest' ORDER BY rowid",
+  ).all();
+  const retainedQueue = guestQueue();
+  assert.equal(retainedQueue.length, 2);
+  const visibleId = await seedVisit(epoch + 21000000);
+  assert.deepEqual(await guest.guestRecordCounts(), { visits: 1, photos: 0 });
+  session = accountC;
+  repository = await repositoryForOwner(sessionOwner(accountC));
+  await repository.activateOwner();
+  await repository.importGuestRecords();
+  clock = epoch + 22000000;
+  const imported = await visitBackup.run(false);
+  const discardedChanges = await backend.db.get(
+    "SELECT COUNT(*) AS count FROM visit_changes WHERE user_id=? AND visit_id=?",
+    [accountC.user.id, discardedId],
+  );
+  assert.equal(discardedChanges.count, 0, "Deleted guest visit reached the server");
+  assert.equal(imported.acknowledged, 1);
+  assert.ok(await backend.db.get("SELECT 1 FROM visits WHERE user_id=? AND id=?",
+    [accountC.user.id, visibleId]));
+  assert.deepEqual(guestQueue(), retainedQueue);
+  console.log("PASS: guest import with automatic visit backup off/on, GPS revisits, development isolation, repeated restore and retained local attachment");
   assert.deepEqual(accountRows(sessionOwner(accountA)), originalA);
   assert.deepEqual(restoreDatabase.prepare("PRAGMA foreign_key_check").all(), []);
   assert.equal(loads, disposals);
