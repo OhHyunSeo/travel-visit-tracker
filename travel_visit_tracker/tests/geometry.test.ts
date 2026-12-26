@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Polygon, MultiPolygon } from 'geojson';
+import metadata from '../src/data/korea-adm2.metadata.json';
 import { boundaryDistance, containsPoint } from '../src/domain/geometry';
 import { findRegion, regions, regionPack } from '../src/data/regions';
 
@@ -63,6 +66,16 @@ describe('administrative polygon membership', () => {
   });
 });
 describe('downloaded development pack', () => {
+  it('uses the recorded file and preserves the reviewed region IDs across data revisions', () => {
+    const bytes = readFileSync(new URL('../src/data/korea-adm2.json', import.meta.url));
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(metadata.downloadedSha256);
+    expect(regionPack.count).toBe(metadata.downloadedFeatureCount);
+    // Review changes to the 2020 ID-to-source-name mapping before shipping a replacement.
+    const identities = regions.map((region) => [region.id, region.sourceName]).sort();
+    expect(createHash('sha256').update(JSON.stringify(identities)).digest('hex')).toBe(
+      '5e8f758bb28820f47b486cfdfda693eecf9f70e6a9c27276d8235fd35711b951',
+    );
+  });
   it('has unique region identities and a denominator matching actual features', () => {
     expect(regionPack.count).toBe(regions.length);
     expect(new Set(regions.map((r) => r.id)).size).toBe(regions.length);

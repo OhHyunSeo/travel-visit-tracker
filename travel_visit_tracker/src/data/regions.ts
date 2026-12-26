@@ -4,6 +4,12 @@ import metadata from './korea-adm2.metadata.json';
 import { containsPoint, geometryBounds } from '../domain/geometry';
 import type { Region } from '../domain/types';
 
+// Both districts have the same source name. Keep their geometry and persisted IDs unchanged.
+const displayNamesByShapeId: Record<string, string> = {
+  '91817680B91211823266814': '부산 강서구',
+  '91817680B75936691302089': '서울 강서구',
+};
+
 const koreanNames: Record<string, string> = {
   'Gangnam-gu': '강남구',
   'Seocho-gu': '서초구',
@@ -35,7 +41,8 @@ type SourceProps = { shapeID: string; shapeName: string };
 const source = data as unknown as FeatureCollection<Polygon | MultiPolygon, SourceProps>;
 export const regions: Region[] = source.features.map((feature) => {
   const id = `gb:${feature.properties.shapeID}`;
-  const name = koreanNames[feature.properties.shapeName] ?? feature.properties.shapeName;
+  const name = displayNamesByShapeId[feature.properties.shapeID] ??
+    koreanNames[feature.properties.shapeName] ?? feature.properties.shapeName;
   return {
     id,
     name,
@@ -53,7 +60,7 @@ export const regionById = new Map(regions.map((r) => [r.id, r]));
 export const regionPack = {
   id: metadata.boundaryID,
   version: `${metadata.boundaryYearRepresented}-${metadata.downloadedSha256.slice(0, 12)}`,
-  count: regions.length,
+  count: metadata.downloadedFeatureCount,
   year: metadata.boundaryYearRepresented,
   attribution: 'geoBoundaries / citypopulation.de · CC BY 3.0',
 };

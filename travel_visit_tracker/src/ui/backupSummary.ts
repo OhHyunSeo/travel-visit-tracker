@@ -1,0 +1,68 @@
+import { sessionOwner, type Session } from '../services/authClient';
+import type { VisitBackupState } from '../storage/outbox';
+import type { RestoreState } from '../storage/restore';
+
+export function pendingRestoreNotice(session: Session | null, ownerId: string, state: RestoreState) {
+  if (!session || sessionOwner(session) !== ownerId) return null;
+  const { pendingVisits, pendingPhotos, blocked, damagedPhotos, uncheckedPhotos } = state;
+  const lines: string[] = [];
+  if (pendingVisits || pendingPhotos) {
+    const counts = [
+      pendingVisits && `방문 ${pendingVisits}건`,
+      pendingPhotos && `사진 ${pendingPhotos}장`,
+    ].filter(Boolean).join(' · ');
+    lines.push(`복원 대기 · ${counts}`);
+    if (blocked) lines.push(`이 중 ${blocked}건은 기기의 변경사항이나 파일을 확인해 주세요.`);
+  }
+  // A repair can already be in the download queue. Do not add these counts together.
+  if (damagedPhotos) lines.push(`다시 받을 사진 ${damagedPhotos}장`);
+  if (uncheckedPhotos) lines.push(`받은 사진 ${uncheckedPhotos}장 점검 대기`);
+  return lines.join('\n') || null;
+}
+
+export function backupActivity(app: {
+  backupOwnerId: string;
+  transferOwnerId: string | null;
+  backupBusy: boolean;
+  photoBackupBusy: boolean;
+  restoreBusy: boolean;
+}) {
+  if (!app.backupBusy && !app.photoBackupBusy && !app.restoreBusy) return null;
+  if (app.transferOwnerId !== app.backupOwnerId) return 'previous';
+  if (app.backupBusy) return 'visit';
+  return app.photoBackupBusy ? 'photo' : 'restore';
+}
+
+export const previousTransferMessage =
+  '이전 작업을 마무리하고 있습니다. 끝나면 백업과 복원을 시작할 수 있습니다.';
+
+export function nextVisitCheck(backup: VisitBackupState) {
+  if (!backup.autoEnabled || !backup.pendingVisits || backup.pauseReason || backup.nextAttemptAt === null)
+    return null;
+  return Math.min(backup.nextAttemptAt, backup.connectionCheckAt ?? Infinity);
+}
+
+export function backupSummary(session: Session | null, ownerId: string, backup: VisitBackupState) {
+  // Session and SQLite snapshots can arrive in either order during an account switch.
+  if ((session ? sessionOwner(session) : 'guest') !== ownerId)
+    return { kind: 'loading' } as const;
+  if (!session) return { kind: 'guest' } as const;
+
+  const needsLogin = !session.token || backup.pauseReason === 'authentication';
+  const conflict = backup.pauseReason === 'conflict';
+  const notice = needsLogin
+    ? '계정 설정에서 다시 로그인하고 방문 백업을 확인해 주세요.'
+    : conflict
+      ? '서버 기록과 달라 백업을 멈췄습니다. 계정 설정에서 기록을 확인해 주세요.'
+      : null;
+  return {
+    kind: 'account',
+    notice,
+    automatic: backup.autoEnabled,
+    pendingVisits: backup.pendingVisits,
+    pendingPhotos: backup.pendingPhotos,
+    lastSuccessAt: backup.lastSuccessAt,
+    nextCheckAt: notice ? null : nextVisitCheck(backup),
+    canRetry: !notice && backup.pendingVisits > 0 && backup.nextAttemptAt !== null,
+  } as const;
+}
