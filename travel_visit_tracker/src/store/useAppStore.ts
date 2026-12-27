@@ -5,7 +5,7 @@ import { AppState } from 'react-native';
 import type { AppSnapshot } from '../domain/types';
 import { getRepository, repositoryForOwner } from '../storage/database';
 import type { PhotoBackupState, VisitBackupState } from '../storage/outbox';
-import { emptyRestoreState, type RestoreState } from '../storage/restore';
+import { emptyRestoreState, type RestoredPhotoFile, type RestoreState } from '../storage/restore';
 import { RestoreCoordinator } from '../services/restore';
 import { RestoreClient } from '../services/restoreSync';
 import { stageRestoredFile, inspectRestoredFile } from '../services/restoreFile';
@@ -137,7 +137,7 @@ type State = AppSnapshot & {
   restoreMessage: string | null;
   transferNotice: 'photo' | 'restore' | null;
   dismissTransferNotice(): void;
-  restoreRecords(expected: BackupExpectation): Promise<void>;
+  restoreRecords(expected: BackupExpectation, attachment?: RestoredPhotoFile): Promise<void>;
   initialize(mode?: StartupMode): Promise<void>;
   refresh(): Promise<void>;
   clearError(): void;
@@ -401,7 +401,7 @@ export const useAppStore = create<State>((set, get) => {
         });
       }
     },
-    restoreRecords: async (renderedAccount) => {
+    restoreRecords: async (renderedAccount, attachment) => {
       if (
         !get().ready ||
         get().busy ||
@@ -422,11 +422,11 @@ export const useAppStore = create<State>((set, get) => {
         restoreBusy: true,
         restoreMessage: null,
         transferOwnerId: expected.ownerId,
-        transferNotice: 'restore',
+        transferNotice: attachment ? null : 'restore',
       });
       let message: string | null = null;
       try {
-        const result = await restore.run(expected);
+        const result = await restore.run(attachment ? { ...expected, attachment } : expected);
         if (matchesBackupAccount(expected) && result.ownerId === expected.ownerId)
           message = result.message;
       } catch {
@@ -445,7 +445,7 @@ export const useAppStore = create<State>((set, get) => {
         set({
           restoreBusy: false,
           transferOwnerId: null,
-          transferNotice: get().restoreMessage ? 'restore' : null,
+          transferNotice: !attachment && get().restoreMessage ? 'restore' : null,
         });
       }
     },

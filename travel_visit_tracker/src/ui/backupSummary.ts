@@ -3,11 +3,13 @@ import type { VisitBackupState } from '../storage/outbox';
 import { restoredPhotoUri, type RestoreState } from '../storage/restore';
 
 // This only selects help text. Recovery still requires an exact receipt in the repository.
-export function photoOpenError(uri: string) {
+export function photoOpenError(uri: string, held = false) {
+  if (held)
+    return '사진을 열 수 없습니다. 방문이 서버에서 삭제돼 이 사진은 전송되지 않았습니다. 기기 사진첩을 확인해 주세요.';
   const path = uri.startsWith('file://') ? uri.split('/').slice(-2).join('/') : uri;
   return restoredPhotoUri(path)
     ? '사진을 열 수 없습니다. 같은 계정의 ‘기록 복원’에서 내려받은 사진을 점검해 주세요.'
-    : '사진을 열 수 없습니다. 직접 붙인 사진을 백업했다면 새 기기에서 같은 계정으로 받아 보세요.';
+    : '사진을 열 수 없습니다. ‘백업 사본 확인하기’가 보이면 눌러 보세요. 기기 사진첩에 원본이 남아 있는지도 확인해 주세요.';
 }
 
 // A failed download may already be in the queue. Only combine matching photo IDs.

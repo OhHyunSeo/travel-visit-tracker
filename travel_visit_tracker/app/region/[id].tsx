@@ -1,14 +1,83 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Platform, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams } from 'expo-router';
 import { regionById } from '../../src/data/regions';
 import { historyForRegion } from '../../src/domain/regionHistory';
+import type { Photo } from '../../src/domain/types';
+import { sessionOwner } from '../../src/services/authClient';
+import { resolvePhotoUri } from '../../src/services/photos';
+import { getRepository } from '../../src/storage/database';
+import type { RestoredPhotoFile } from '../../src/storage/restore';
+import { useAuthStore } from '../../src/store/useAuthStore';
 import { useAppStore } from '../../src/store/useAppStore';
 import { Button } from '../../src/ui/Button';
 import { RegionPhotos } from '../../src/ui/RegionPhotos';
 import { ScreenBackButton } from '../../src/ui/ScreenBackButton';
 import { colors, styles } from '../../src/ui/theme';
+
+function AttachmentRecovery({ photo }: { photo: Photo }) {
+  const app = useAppStore();
+  const session = useAuthStore().session;
+  const owner = app.backupOwnerId;
+  const [candidate, setCandidate] = useState<RestoredPhotoFile | null>(null);
+  const busy = app.busy || app.backupBusy || app.photoBackupBusy || app.restoreBusy;
+  useEffect(() => {
+    let current = true;
+    if (Platform.OS === 'web' || busy || !session?.token || sessionOwner(session) !== owner) return;
+    void getRepository()
+      .then(async (repo) => {
+        if (!current || repo.ownerId !== owner) return;
+        const file = await repo.restoration.uploadedAttachment(photo.id);
+        if (
+          current &&
+          file &&
+          file.photo.visitId === photo.visitId &&
+          file.photo.createdAt === photo.createdAt &&
+          resolvePhotoUri(file.uri) === photo.uri
+        )
+          setCandidate(file);
+        else if (current) setCandidate(null);
+      })
+      .catch(() => {
+        if (current) setCandidate(null);
+      });
+    return () => {
+      current = false;
+    };
+  }, [owner, session, busy, photo.id, photo.uri, photo.visitId, photo.createdAt]);
+  if (!session?.token || owner !== sessionOwner(session) || !candidate || busy) return null;
+  const expected = { ownerId: owner, token: session.token };
+  const recover = async () => {
+    await app.restoreRecords(expected, candidate);
+    const latest = useAppStore.getState();
+    const account = useAuthStore.getState().session;
+    if (
+      account?.token === expected.token &&
+      sessionOwner(account) === owner &&
+      latest.backupOwnerId === owner &&
+      latest.restoreMessage
+    )
+      Alert.alert('백업 사본 확인', latest.restoreMessage);
+  };
+  return (
+    <Button
+      title="백업 사본 확인하기"
+      secondary
+      onPress={() =>
+        Alert.alert(
+          '이 사진을 확인하고 복구할까요?',
+          `${session.user.email}\n${session.apiUrl}\n\n이 사진이 없거나 백업 당시와 다르면 서버에서 새 사본 한 장을 받아 방문에 연결합니다. 기존 파일은 삭제하지 않습니다. 사진이 일치하면 내려받지 않습니다.`,
+          [
+            { text: '취소', style: 'cancel' },
+            { text: '확인하고 복구', onPress: () => void recover() },
+          ],
+        )
+      }
+    />
+  );
+}
+
 export default function RegionScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const app = useAppStore();
@@ -65,6 +134,7 @@ export default function RegionScreen() {
         regionName={region?.name ?? '방문 지역'}
         photos={photos}
         heldPhotoIds={held}
+        photoAction={(photo) => <AttachmentRecovery key={`repair:${photo.uri}`} photo={photo} />}
         header={
           <View style={{ gap: 16, marginBottom: 16 }}>
             <ScreenBackButton />

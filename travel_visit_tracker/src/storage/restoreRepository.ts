@@ -1,5 +1,6 @@
 import type { SqlConnection, SqlValue } from './repository';
 import {
+  attachmentUri,
   emptyRestoreState,
   remotePhoto,
   remoteVisit,
@@ -439,11 +440,110 @@ export class RestoreRepository {
       return true;
     });
   }
+  // A direct attachment is never enrolled in automatic file checks. Match the
+  // upload acknowledgement, current local row and any downloaded server listing.
+  private async uploaded(id: string): Promise<RestoredPhotoFile | null> {
+    const row = await this.db.first<RemotePhoto & { uri: string; payload: string }>(
+      `SELECT p.id,p.visit_id AS visitId,p.created_at AS createdAt,p.uri,
+              m.serialized_payload AS payload,m.revision,m.sha256,m.byte_length AS byteLength,
+              m.mime_type AS mimeType,m.original_path AS originalPath,m.thumbnail_path AS thumbnailPath
+         FROM photos p JOIN visits v ON v.owner_id=p.owner_id AND v.id=p.visit_id
+         JOIN photo_backup_metadata m ON m.owner_id=p.owner_id AND m.photo_id=p.id
+        WHERE p.owner_id=? AND p.id=? AND v.source='gps' AND v.deleted_at IS NULL
+          AND m.uploaded_at IS NOT NULL AND m.operation_id=p.id
+          AND (SELECT count(*) FROM photos WHERE uri=p.uri)=1
+          AND NOT EXISTS (SELECT 1 FROM restore_files WHERE uri=p.uri)`,
+      this.ownerId,
+      id,
+    );
+    if (!row || !attachmentUri(row.uri, row.id)) return null;
+    const { uri, visitId, createdAt } = row;
+    let photo: RemotePhoto;
+    try {
+      const original = JSON.parse(row.payload);
+      if (
+        original.id !== id ||
+        original.visitId !== visitId ||
+        original.uri !== uri ||
+        original.createdAt !== createdAt
+      )
+        return null;
+      photo = remotePhoto(row);
+    } catch {
+      return null;
+    }
+    if (await this.localChanges(visitId)) return null;
+    const parent = await this.db.first<Row>(
+      'SELECT * FROM restore_visits WHERE owner_id=? AND id=?',
+      this.ownerId,
+      visitId,
+    );
+    if (
+      parent &&
+      (parent.state !== 'applied' || remoteVisit(JSON.parse(parent.payload)).deletedAt !== null)
+    )
+      return null;
+    const listed = await this.db.first<Row>(
+      'SELECT * FROM restore_photos WHERE owner_id=? AND id=?',
+      this.ownerId,
+      id,
+    );
+    if (listed && (listed.state !== 'existing' || !matchesPhoto(listed, photo))) return null;
+    return { photo, uri, uploaded: true };
+  }
+  uploadedAttachment(id: string) {
+    return this.read(() => this.uploaded(id));
+  }
+  async completeAttachment(candidate: RestoredPhotoFile, uri: string, current: Current) {
+    if (!restoredPhotoUri(uri) || !candidate.uploaded) return false;
+    return this.write(current, async () => {
+      const { photo } = candidate;
+      const live = await this.uploaded(photo.id);
+      if (
+        !live ||
+        live.uri !== candidate.uri ||
+        JSON.stringify(live.photo) !== JSON.stringify(photo)
+      )
+        return false;
+      if (
+        await this.db.first(
+          'SELECT 1 FROM photos WHERE uri=? UNION ALL SELECT 1 FROM restore_files WHERE uri=? LIMIT 1',
+          uri,
+          uri,
+        )
+      )
+        return false;
+      const changed = await this.db.run(
+        'UPDATE photos SET uri=? WHERE owner_id=? AND id=? AND uri=?',
+        uri,
+        this.ownerId,
+        photo.id,
+        live.uri,
+      );
+      if (changed.changes !== 1) throw Error('사진 연결이 변경됐습니다.');
+      const payload = JSON.stringify(photo);
+      await this.db.run(
+        `INSERT INTO restore_files(owner_id,photo_id,uri,payload,state)
+         VALUES (?,?,?,?,'preserved'),(?,?,?,?,'valid')`,
+        this.ownerId,
+        photo.id,
+        live.uri,
+        payload,
+        this.ownerId,
+        photo.id,
+        uri,
+        payload,
+      );
+      // A fresh uploader may not have pulled the list yet. Do not advance its cursor.
+      await this.status('photos', photo.id, 'applied', null);
+      return true;
+    });
+  }
   private async disposition(
     photo: RemotePhoto,
   ): Promise<
     | { kind: 'download'; visitId: string; replaceUri: string | null }
-    | { kind: 'blocked' | 'deleted' | 'existing'; problem: string | null }
+    | { kind: 'blocked' | 'deleted' | 'existing'; problem: string | null; verified?: boolean }
   > {
     const r = await this.db.first<Row>(
       'SELECT * FROM restore_visits WHERE owner_id=? AND id=?',
@@ -469,6 +569,7 @@ export class RestoreRepository {
       const binding = typeof p.uri === 'string' ? await this.fileBinding(photo, p.uri) : null;
       if (binding && ['missing', 'damaged'].includes(binding.state))
         return { kind: 'download', visitId: parent.id as string, replaceUri: p.uri as string };
+      if (binding?.state === 'valid') return { kind: 'existing', problem: null, verified: true };
       return { kind: 'existing', problem: null };
     }
     return { kind: 'download', visitId: parent.id as string, replaceUri: null };
@@ -485,7 +586,12 @@ export class RestoreRepository {
         return { kind: 'stale' as const };
       const result = await this.disposition(value);
       if (result.kind !== 'download') {
-        await this.status('photos', value.id, result.kind, result.problem);
+        await this.status(
+          'photos',
+          value.id,
+          result.verified ? 'applied' : result.kind,
+          result.problem,
+        );
         await this.scan('photo', value.revision);
       }
       return result;

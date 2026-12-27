@@ -9,7 +9,7 @@ import type {
 } from '../storage/restore';
 import type { RestoreRepository } from '../storage/restoreRepository';
 
-export type RestoreConsent = { ownerId: string; token: string };
+export type RestoreConsent = { ownerId: string; token: string; attachment?: RestoredPhotoFile };
 export type RestoreResult = {
   ownerId: string | null;
   downloaded: number;
@@ -51,11 +51,15 @@ export class RestoreCoordinator {
       return reject('복원할 계정을 다시 확인해 주세요.');
     if (!this.isActive()) return reject('앱을 화면에 연 뒤 복원을 눌러 주세요.');
     if (this.inFlight)
-      return this.inFlight.consent.ownerId === consent.ownerId &&
+      return !consent.attachment &&
+        !this.inFlight.consent.attachment &&
+        this.inFlight.consent.ownerId === consent.ownerId &&
         this.inFlight.consent.token === consent.token
         ? this.inFlight.promise
         : reject('앞선 복원이 끝난 뒤 다시 확인해 주세요.');
     const captured = { ...consent };
+    if (consent.attachment)
+      captured.attachment = { ...consent.attachment, photo: { ...consent.attachment.photo } };
     const promise = this.perform({ ...session, user: { ...session.user } }, captured);
     this.inFlight = { consent: captured, promise };
     const clear = () => {
@@ -105,6 +109,51 @@ export class RestoreCoordinator {
       check();
       if (account.ownerId !== consent.ownerId) throw new Error('wrong restore owner');
       repository = account.restoration;
+      // Explicit, single-photo repair must never start a general account restore.
+      if (consent.attachment) {
+        const requested = consent.attachment;
+        const candidate = await repository.uploadedAttachment(requested.photo.id);
+        check();
+        if (
+          !candidate ||
+          candidate.uri !== requested.uri ||
+          JSON.stringify(candidate.photo) !== JSON.stringify(requested.photo)
+        )
+          return result('사진 또는 백업 정보가 바뀌었습니다. 사진을 다시 열어 주세요.');
+        const condition = await this.inspectFile(candidate);
+        check();
+        checked++;
+        if (condition === 'valid')
+          return result('사진이 백업 사본과 일치합니다. 새로 받지 않았습니다.');
+        const bytes = await this.client.download(session, candidate.photo);
+        check();
+        const file = await this.stageFile(candidate.photo, bytes);
+        let keep = false;
+        try {
+          check();
+          if ((await this.inspectFile(candidate)) !== condition)
+            return result('파일 상태가 바뀌어 기존 사진을 유지했습니다.');
+          check();
+          try {
+            keep = await repository.completeAttachment(candidate, file.uri, current);
+          } catch (error) {
+            // Preserve a committed file if the database response was interrupted.
+            keep = true;
+            keep = await repository.fileReferenced(file.uri);
+            throw error;
+          }
+          check();
+        } finally {
+          try {
+            await file.dispose(keep);
+          } catch {
+            cleanupFailed = true;
+          }
+        }
+        if (!keep) return result('사진 연결이 바뀌어 복구를 중단했습니다.');
+        downloaded = repaired = 1;
+        return result('백업 사본으로 사진 한 장을 복구했습니다. 기존 파일은 그대로 두었습니다.');
+      }
       let state = await repository.state();
       check();
       let visitsRemain = true;

@@ -142,6 +142,7 @@ export default function AccountScreen() {
         <RegionPhotos
           key={galleryOwner}
           regionName="전송 보류"
+          heldPhotoIds={held}
           photos={app.photos.filter((photo) => held.has(photo.id))}
           header={
             <View style={{ gap: 12, marginBottom: 16 }}>

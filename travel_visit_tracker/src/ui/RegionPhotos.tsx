@@ -15,13 +15,53 @@ import { Button } from './Button';
 import { photoOpenError } from './backupSummary';
 import { colors, styles } from './theme';
 
-function PhotoFrame({ photo, label }: { photo: Photo; label: string }) {
+function Thumbnail({
+  photo,
+  label,
+  held,
+  open,
+}: {
+  photo: Photo;
+  label: string;
+  held: boolean;
+  open: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <Pressable
+      style={gallery.thumbnail}
+      accessibilityRole="button"
+      accessibilityLabel={`${label}${failed ? ' · 사진 열기 실패' : ''} 크게 보기`}
+      onPress={open}
+    >
+      {failed ? (
+        <Text style={gallery.failed} accessible={false}>
+          사진을 열 수 없어요
+        </Text>
+      ) : (
+        <Image
+          source={{ uri: photo.uri }}
+          style={StyleSheet.absoluteFill}
+          accessible={false}
+          onError={() => setFailed(true)}
+        />
+      )}
+      {held && (
+        <Text style={gallery.held} accessible={false}>
+          전송 보류
+        </Text>
+      )}
+    </Pressable>
+  );
+}
+
+function PhotoFrame({ photo, label, held }: { photo: Photo; label: string; held: boolean }) {
   const [failed, setFailed] = useState(false);
   return (
     <View style={gallery.frame}>
       {failed ? (
         <Text style={styles.body} accessibilityLiveRegion="polite">
-          {photoOpenError(photo.uri)}
+          {photoOpenError(photo.uri, held)}
         </Text>
       ) : (
         <Image
@@ -40,12 +80,14 @@ export function RegionPhotos({
   regionName,
   photos,
   heldPhotoIds,
+  photoAction,
   header,
   footer,
 }: {
   regionName: string;
   photos: Photo[];
   heldPhotoIds?: ReadonlySet<string>;
+  photoAction?: (photo: Photo) => ReactElement;
   header: ReactElement;
   footer: ReactElement;
 }) {
@@ -58,7 +100,12 @@ export function RegionPhotos({
   const position = (i: number) =>
     `${regionName} 사진 ${photos.length}장 중 ${i + 1}번째${heldPhotoIds?.has(photos[i].id) ? ' · 전송 보류' : ''}`;
   const frame = selected && (
-    <PhotoFrame key={selected.uri} photo={selected} label={position(index)} />
+    <PhotoFrame
+      key={`frame:${selected.uri}`}
+      photo={selected}
+      label={position(index)}
+      held={!!heldPhotoIds?.has(selected.id)}
+    />
   );
   return (
     <>
@@ -74,19 +121,13 @@ export function RegionPhotos({
         ListHeaderComponent={header}
         ListFooterComponent={footer}
         renderItem={({ item: photo, index: i }) => (
-          <Pressable
-            style={gallery.thumbnail}
-            accessibilityRole="button"
-            accessibilityLabel={`${position(i)} 크게 보기`}
-            onPress={() => select(photo.id)}
-          >
-            <Image source={{ uri: photo.uri }} style={StyleSheet.absoluteFill} accessible={false} />
-            {heldPhotoIds?.has(photo.id) && (
-              <Text style={gallery.held} accessible={false}>
-                전송 보류
-              </Text>
-            )}
-          </Pressable>
+          <Thumbnail
+            key={photo.uri}
+            photo={photo}
+            label={position(i)}
+            held={!!heldPhotoIds?.has(photo.id)}
+            open={() => select(photo.id)}
+          />
         )}
       />
       {selected && (
@@ -144,6 +185,7 @@ export function RegionPhotos({
                     </View>
                   </View>
                 )}
+                {!heldPhotoIds?.has(selected.id) && photoAction?.(selected)}
                 {heldPhotoIds?.has(selected.id) && (
                   <Text style={{ color: colors.amber }}>
                     방문이 서버에서 삭제돼 이 사진의 전송을 보류했습니다.
@@ -163,6 +205,7 @@ export function RegionPhotos({
 }
 
 const gallery = StyleSheet.create({
+  failed: { ...styles.body, padding: 8, textAlign: 'center' },
   held: {
     color: colors.amber,
     backgroundColor: colors.surface,

@@ -15,10 +15,13 @@ it('distinguishes previous downloads from local files without exposing the path'
   for (const base of ['visit-photos/', 'file:///private/example/visit-photos/']) {
     expect(photoOpenError(base + name)).toContain('기록 복원');
     expect(photoOpenError(base + name)).not.toContain(name);
-    expect(photoOpenError(base + 'attachment.jpg')).toContain('새 기기');
+    expect(photoOpenError(base + 'attachment.jpg')).toContain('백업 사본 확인하기');
   }
   expect(photoOpenError('file:///another/' + name)).not.toContain('기록 복원');
   expect(photoOpenError('https://example.invalid/visit-photos/' + name)).not.toContain('기록 복원');
+  const held = photoOpenError('file:///private/example/visit-photos/attachment.jpg', true);
+  expect(held).toContain('방문이 서버에서 삭제');
+  expect(held).not.toMatch(/백업 사본 확인하기|기록 복원|attachment/);
 });
 it.each([
   [{ uncheckedPhotos: 2 }, '받은 사진 2장 점검 대기'],

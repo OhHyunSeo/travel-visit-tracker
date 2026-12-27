@@ -104,6 +104,24 @@ describe('exclusive verified restore files', () => {
     expect(existsSync(temporary())).toBe(false);
     expect(readFileSync(durable())).toEqual(Buffer.from(bytes));
   });
+  it('checks only the selected upload path and never treats it as a normal download', async () => {
+    const p = photo(visit());
+    const uri = `visit-photos/${p.id}.png`;
+    const selected = { photo: p, uri, uploaded: true as const };
+    expect(await inspectRestoredFile(selected)).toBe('missing');
+    mkdirSync(join(mock.paths.document, 'visit-photos'));
+    writeFileSync(join(mock.paths.document, uri), bytes);
+    expect(await inspectRestoredFile(selected)).toBe('valid');
+    await expect(inspectRestoredFile({ photo: p, uri })).rejects.toMatchObject({
+      reason: 'storage',
+    });
+    await expect(
+      inspectRestoredFile({ ...selected, uri: 'visit-photos/../file.png' }),
+    ).rejects.toMatchObject({ reason: 'storage' });
+    await expect(inspectRestoredFile({ ...selected, photo: photo(visit()) })).rejects.toMatchObject(
+      { reason: 'storage' },
+    );
+  });
   it('removes its new durable file after an uncommitted registration', async () => {
     const staged = await stageRestoredFile(photo(visit()), bytes);
     await staged.dispose(false);

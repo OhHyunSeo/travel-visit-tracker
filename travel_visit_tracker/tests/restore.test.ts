@@ -91,6 +91,117 @@ beforeEach(async () => {
   );
 });
 afterEach(() => f.close());
+
+describe('explicit recovery of one previously uploaded attachment', () => {
+  async function uploaded(listed = true) {
+    const p = photos[0];
+    photos = [];
+    await coordinator.run(consent);
+    const uri = `visit-photos/${p.id}.png`;
+    await f.repo.addPhoto({ id: p.id, visitId: p.visitId, createdAt: p.createdAt, uri });
+    const [op] = await f.repo.pendingPhotoOperations();
+    const repository = f.repo.restoration;
+    expect(await repository.uploadedAttachment(p.id)).toBeNull();
+    await f.repo.preparePhotoOperation(op, p);
+    expect(await repository.uploadedAttachment(p.id)).toBeNull();
+    await f.repo.acknowledgePhotoOperation(
+      op,
+      p,
+      { acknowledgedId: op.id, photo: p },
+      epoch + 500000,
+    );
+    photos = [p];
+    if (listed) expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, checked: 0 });
+    const attachment = await repository.uploadedAttachment(p.id);
+    expect(attachment?.uri).toBe(uri);
+    send.mockClear();
+    return { ...consent, attachment: attachment! };
+  }
+  it.each([true, false])(
+    'repairs only after confirmation and keeps sync cursors (listed %s)',
+    async (listed) => {
+      const chosen = await uploaded(listed);
+      const { uri, photo: p } = chosen.attachment;
+      files.set(uri, bytes);
+      expect(await coordinator.run(chosen)).toMatchObject({ checked: 1, downloaded: 0 });
+      expect(send).not.toHaveBeenCalled();
+      const damaged = new Uint8Array(bytes.length).fill(7);
+      files.set(uri, damaged);
+      const before = await f.repo.restoration.state();
+      expect(await coordinator.run(chosen)).toMatchObject({
+        checked: 1,
+        repaired: 1,
+        downloaded: 1,
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await f.repo.restoration.state()).toEqual(before);
+      const [fresh] = (await f.repo.snapshot(false)).photos;
+      expect(fresh).toMatchObject({
+        id: p.id,
+        visitId: p.visitId,
+        uri: expect.stringContaining('restored-'),
+      });
+      expect(files.get(fresh.uri)).toEqual(bytes);
+      expect(files.get(uri)).toEqual(damaged);
+      expect(await f.repo.restoration.uploadedAttachment(p.id)).toBeNull();
+      expect(await coordinator.run(chosen)).toMatchObject({ downloaded: 0 });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, checked: listed ? 1 : 0 });
+      await f.repo.restoration.rewindFileChecks(() => true);
+      expect((await f.repo.restoration.fileChecks()).map((c) => c.uri)).toEqual([fresh.uri]);
+      expect(await f.repo.pendingPhotoOperations()).toEqual([]);
+      expect(f.db.prepare("SELECT uri FROM restore_files WHERE state='preserved'").get()).toEqual({
+        uri,
+      });
+    },
+  );
+  it('keeps a photo that reappears while its backup is downloading', async () => {
+    const chosen = await uploaded();
+    const original = chosen.attachment.uri;
+    send.mockImplementationOnce(async () => {
+      files.set(original, bytes);
+      return new Response(Uint8Array.from(bytes), { headers: { 'content-type': 'image/png' } });
+    });
+    expect(await coordinator.run(chosen)).toMatchObject({ repaired: 0, downloaded: 0 });
+    expect(stage).toHaveBeenCalledTimes(1);
+    expect(files.size).toBe(1);
+    expect(files.get(original)).toEqual(bytes);
+    expect((await f.repo.snapshot(false)).photos[0].uri).toBe(original);
+    expect(await f.repo.restoration.uploadedAttachment(photos[0].id)).toEqual(chosen.attachment);
+  });
+  it('rejects a stale confirmation after deletion without any download', async () => {
+    const chosen = await uploaded();
+    await f.repo.deleteVisit(photos[0].visitId, randomUUID(), epoch + 600000);
+    expect(await coordinator.run(chosen)).toMatchObject({ repaired: 0, downloaded: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect((await f.repo.snapshot(false)).visits).toEqual([]);
+  });
+  it('leaves a missing attachment untouched on network failure and a changed session', async () => {
+    const chosen = await uploaded();
+    failDownload = true;
+    expect(await coordinator.run(chosen)).toMatchObject({ downloaded: 0 });
+    expect(await f.repo.restoration.uploadedAttachment(photos[0].id)).toEqual(chosen.attachment);
+    send.mockImplementationOnce(async () => {
+      latest = { ...session, token: 'changed' };
+      return new Response(Uint8Array.from(bytes), { headers: { 'content-type': 'image/png' } });
+    });
+    expect(await coordinator.run(chosen)).toMatchObject({ paused: true, downloaded: 0 });
+    expect((await f.repo.snapshot(false)).photos[0].uri).toBe(chosen.attachment.uri);
+    expect(files.size).toBe(0);
+  });
+  it('rejects stale receipts and rolls back a failed relink without losing the old URI', async () => {
+    const chosen = await uploaded();
+    f.db.exec(
+      "CREATE TRIGGER fail_repair BEFORE INSERT ON restore_files BEGIN SELECT RAISE(ABORT, 'test'); END;",
+    );
+    expect(await coordinator.run(chosen)).toMatchObject({ downloaded: 0 });
+    expect(files.size).toBe(0);
+    expect((await f.repo.snapshot(false)).photos[0].uri).toBe(chosen.attachment.uri);
+    f.db.exec("UPDATE photo_backup_metadata SET serialized_payload='{}'");
+    expect(await coordinator.run(chosen)).toMatchObject({ downloaded: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+});
 describe('manual restoration coordinator', () => {
   it('gets visits before photos, checks file bytes, and skips every file on a repeated run', async () => {
     expect(await coordinator.run(consent)).toMatchObject({
@@ -434,7 +545,12 @@ it('persists a bounded integrity scan and reports unchecked migrated files inste
   expect(first).toMatchObject({ checked: 20, downloaded: 0 });
   expect(first.message).toContain('20개는 다음 실행');
   const state = await f.repo.restoration.state();
-  expect(state).toMatchObject({ uncheckedPhotos: 20, verifyScan: 20, pendingPhotos: 0, pendingVisits: 0 });
+  expect(state).toMatchObject({
+    uncheckedPhotos: 20,
+    verifyScan: 20,
+    pendingPhotos: 0,
+    pendingVisits: 0,
+  });
   expect(pendingRestoreNotice(session, owner, state)).toBe('받은 사진 20장 점검 대기');
   expect(await coordinator.run(consent)).toMatchObject({ checked: 20, downloaded: 0 });
   expect(await f.repo.restoration.state()).toMatchObject({ uncheckedPhotos: 0 });

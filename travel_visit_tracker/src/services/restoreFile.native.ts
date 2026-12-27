@@ -1,7 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
 import type { RemotePhoto, RestoredPhotoFile, RestoredFileCondition } from '../storage/restore';
-import { remotePhoto, restoredPhotoUri } from '../storage/restore';
+import { attachmentUri, remotePhoto, restoredPhotoUri } from '../storage/restore';
 import { RestoreFileError } from './restoreSync';
 export type RestoredFile = { uri: string; dispose(keep: boolean): Promise<void> };
 
@@ -20,8 +20,11 @@ export async function inspectRestoredFile(
   candidate: RestoredPhotoFile,
 ): Promise<RestoredFileCondition> {
   const photo = remotePhoto(candidate.photo);
-  // No absolute paths, external URIs, user attachments or arbitrary server filenames.
-  if (!restoredPhotoUri(candidate.uri)) throw new RestoreFileError('storage');
+  // Only an explicitly selected upload may point to the photo's own attachment.
+  if (
+    candidate.uploaded ? !attachmentUri(candidate.uri, photo.id) : !restoredPhotoUri(candidate.uri)
+  )
+    throw new RestoreFileError('storage');
   const file = new File(Paths.document, candidate.uri);
   try {
     if (!file.exists) return 'missing';

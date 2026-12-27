@@ -12,7 +12,10 @@ export type RemoteVisit = {
   deletedAt: number | null;
 };
 export type RestorePage<T> = { items: T[]; cursor: number; hasMore: boolean };
-export type RestoredPhotoFile = { photo: RemotePhoto; uri: string };
+export type RestoredPhotoFile = { photo: RemotePhoto; uri: string; uploaded?: true };
+export function attachmentUri(uri: string, id: string) {
+  return uuid(id) && ['jpg', 'jpeg', 'png'].some((ext) => uri === `visit-photos/${id}.${ext}`);
+}
 export type RestoredFileCondition = 'valid' | 'missing' | 'damaged';
 export const restoredPhotoUri = (uri: string): boolean =>
   /^visit-photos\/restored-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(png|jpg)$/.test(

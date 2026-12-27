@@ -197,10 +197,12 @@ try {
     return id;
   };
   const visitId = await seedVisit(epoch);
+  const relativeFiles = new Map<string, string>();
   const addPhoto = async (
     parentId: string,
     extension: string,
     bytes?: Uint8Array,
+    relative = false,
   ) => {
     const id = randomUUID();
     const filename = join(attachmentDirectory, `${id}.${extension}`);
@@ -208,16 +210,17 @@ try {
     const photo: Photo = {
       id,
       visitId: parentId,
-      uri: pathToFileURL(filename).href,
+      uri: relative ? `visit-photos/${id}.${extension}` : pathToFileURL(filename).href,
       createdAt: (photoTime += 0.5),
     };
+    if (relative) relativeFiles.set(photo.uri, filename);
     await repository.addPhoto(photo);
     return { photo, filename };
   };
   let loads = 0,
     disposals = 0;
   const fileLoader = async (uri: string): Promise<PreparedPhotoFile> => {
-    const filename = fileURLToPath(uri);
+    const filename = relativeFiles.get(uri) ?? fileURLToPath(uri);
     // Only this script's generated attachments may enter the loader.
     assert.equal(filename.startsWith(attachmentDirectory + "/"), true);
     if (![".jpg", ".jpeg", ".png"].includes(extname(filename)))
@@ -1068,7 +1071,7 @@ try {
     // before import. The product backup must read the attachment, not the selection.
     const selected = join(directory, `selection-${randomUUID()}.png`);
     await writeFile(selected, png, { flag: "wx" });
-    const firstFile = await addPhoto(firstId, "png", await readFile(selected));
+    const firstFile = await addPhoto(firstId, "png", await readFile(selected), !automatic);
     await rm(selected);
     assert.deepEqual(await readFile(firstFile.filename), png);
     const returnId = await seedVisit(start + 1000000);
@@ -1179,6 +1182,43 @@ try {
       assert.deepEqual(await readFile(firstFile.filename), png);
       assert.deepEqual(await readFile(returnFile.filename), otherPng);
       console.log("PASS: removed selection, one interrupted repair, intact sibling and local copies");
+      // The uploading device can recover just this one attachment, independently
+      // of the second device's list, cursors and files.
+      const attachment = await target.restoration.uploadedAttachment(firstFile.photo.id);
+      assert.ok(attachment);
+      const single = new RestoreCoordinator(
+        () => account, async () => target,
+        new RestoreClient(async (url, init) => {
+          assert.equal(new URL(String(url)).pathname, attachment.photo.originalPath);
+          return restoreSend(url, init);
+        }, true),
+        stageRestored,
+        async (file) => {
+          assert.equal(file.uri, firstFile.photo.uri);
+          const data = await readFile(firstFile.filename);
+          return hash(data) === file.photo.sha256 ? "valid" : "damaged";
+        },
+      );
+      const selectedPhoto = { ...consent(account), attachment };
+      const calls = restoreDownloads;
+      const stateBefore = await target.restoration.state();
+      assert.equal((await single.run(selectedPhoto)).checked, 1);
+      assert.equal(restoreDownloads, calls);
+      await writeFile(firstFile.filename, otherPng);
+      loseDownload = true;
+      assert.equal((await single.run(selectedPhoto)).downloaded, 0);
+      assert.deepEqual(await target.restoration.uploadedAttachment(firstFile.photo.id), attachment);
+      assert.equal((await single.run(selectedPhoto)).repaired, 1);
+      assert.equal(restoreDownloads - calls, 2);
+      const local = (await target.snapshot(false)).photos.find((p) => p.id === firstFile.photo.id)!;
+      assert.deepEqual({ ...local }, { ...firstFile.photo, uri: local.uri });
+      assert.notEqual(local.uri, fresh.uri);
+      assert.deepEqual(await readFile(restoredPath(local.uri)), png);
+      assert.deepEqual(await readFile(firstFile.filename), otherPng);
+      assert.deepEqual(await readFile(restoredPath(fresh.uri)), png);
+      assert.deepEqual(await target.restoration.state(), stateBefore);
+      await assertQueue(0, 0);
+      console.log("PASS: selected upload on source device, no healthy download, interrupted repair and preserved bytes");
     }
   }
   assert.deepEqual(await readFile(fileURLToPath(localPhoto.uri)), otherPng);
