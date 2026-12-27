@@ -592,7 +592,7 @@ describe('photo attachment upload snapshots', () => {
     mocks.digest.mockRejectedValue(new Error('file:///private/sensitive-error'));
     await expect(preparePhotoFile(relative)).rejects.toMatchObject({
       reason: 'invalid',
-      message: '사진 파일을 확인하지 못했습니다. 원본과 전송 대기는 유지합니다.',
+      message: '사진 파일을 확인하지 못했습니다. 전송 대기는 유지합니다.',
     });
     expect(mocks.files.get(source())).toEqual(png);
     expect(mocks.files.has(snapshot())).toBe(false);

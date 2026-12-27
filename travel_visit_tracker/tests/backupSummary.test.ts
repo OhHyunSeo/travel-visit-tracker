@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sessionOwner, type Session } from '../src/services/authClient';
 import type { VisitBackupState } from '../src/storage/outbox';
 import { emptyRestoreState } from '../src/storage/restore';
-import { backupSummary, pendingRestoreNotice } from '../src/ui/backupSummary';
+import { backupSummary, pendingRestoreNotice, photoOpenError } from '../src/ui/backupSummary';
 
 const session: Session = {
   user: { id: 1, username: 'test', email: 'test@example.invalid' },
@@ -10,6 +10,16 @@ const session: Session = {
   token: 'synthetic',
 };
 const owner = sessionOwner(session);
+it('distinguishes previous downloads from local files without exposing the path', () => {
+  const name = 'restored-556ec9c2-5034-4c7a-a96d-0ba9ecade24c.png';
+  for (const base of ['visit-photos/', 'file:///private/example/visit-photos/']) {
+    expect(photoOpenError(base + name)).toContain('기록 복원');
+    expect(photoOpenError(base + name)).not.toContain(name);
+    expect(photoOpenError(base + 'attachment.jpg')).toContain('새 기기');
+  }
+  expect(photoOpenError('file:///another/' + name)).not.toContain('기록 복원');
+  expect(photoOpenError('https://example.invalid/visit-photos/' + name)).not.toContain('기록 복원');
+});
 it.each([
   [{ uncheckedPhotos: 2 }, '받은 사진 2장 점검 대기'],
   [{ damagedPhotos: 1 }, '다시 받을 사진 1장'],
@@ -18,6 +28,19 @@ it.each([
   expect(pendingRestoreNotice(session, owner, state)).toBe(label);
   expect(pendingRestoreNotice(null, owner, state)).toBeNull();
   expect(pendingRestoreNotice(session, owner + '-other', state)).toBeNull();
+});
+
+it('counts a repair once without merging distinct photos based on totals', () => {
+  const state = { ...emptyRestoreState, pendingPhotos: 1, damagedPhotos: 1 };
+  expect(pendingRestoreNotice(session, owner, state)).toBe(
+    '복원 대기 · 사진 1장\n별도로 다시 받을 사진 1장',
+  );
+  const repair = { ...state, queuedRepairs: 1 };
+  expect(pendingRestoreNotice(session, owner, repair)).toBe('복원 대기 · 다시 받을 사진 1장');
+  expect(pendingRestoreNotice(session, owner, { ...repair, pendingPhotos: 3, blocked: 1 })).toBe(
+    '복원 대기 · 사진 3장 중 1장 다시 받기\n이 중 1건은 기기의 변경사항이나 파일을 확인해 주세요.',
+  );
+  expect(pendingRestoreNotice(session, owner + '-other', repair)).toBeNull();
 });
 
 it('shows the remaining download only for the matching account until it finishes', () => {

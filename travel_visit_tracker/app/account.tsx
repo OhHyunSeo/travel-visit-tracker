@@ -9,7 +9,12 @@ import { sessionOwner } from '../src/services/authClient';
 import { Button } from '../src/ui/Button';
 import { RegionPhotos } from '../src/ui/RegionPhotos';
 import { ScreenBackButton } from '../src/ui/ScreenBackButton';
-import { backupActivity, nextVisitCheck, previousTransferMessage } from '../src/ui/backupSummary';
+import {
+  backupActivity,
+  nextVisitCheck,
+  previousTransferMessage,
+  restorePhotoLabels,
+} from '../src/ui/backupSummary';
 import { colors, styles } from '../src/ui/theme';
 
 export default function AccountScreen() {
@@ -17,6 +22,7 @@ export default function AccountScreen() {
     app = useAppStore();
   const restoreFirst = useLocalSearchParams<{ intent?: string }>().intent === 'restore';
   const loginFirst = restoreFirst && !auth.session?.token;
+  const restorePhotos = restorePhotoLabels(app.restore);
   const [signup, setSignup] = useState(false);
   const [apiUrl, setApiUrl] = useState(auth.session?.apiUrl ?? '');
   const [email, setEmail] = useState(auth.session?.user.email ?? '');
@@ -166,15 +172,17 @@ export default function AccountScreen() {
         </Text>
       )}
       <Text style={styles.body}>
-        이 계정의 서버 기록을 기기에 받습니다. 이전에 받은 다운로드도 점검하고 손상되거나 없어진
-        파일은 새 사본으로 연결합니다. 기존 파일과 보내지 않은 변경은 보관합니다. 기기에만 보관된
-        기록은 다른 기기에서 받을 수 없습니다.
+        이 계정에 백업한 기록을 받습니다. 이전에 내려받은 사진이 사라지거나 손상되면 새 사본을
+        받습니다. 이 기기에서 직접 붙인 사진은 복원해도 바뀌지 않습니다. 기기에만 있는 기록은
+        다른 기기에서 받을 수 없습니다.
       </Text>
       {backupVisible ? (
         <>
           <Text style={styles.body}>
-            복원 대기 방문 {app.restore.pendingVisits}건, 사진 {app.restore.pendingPhotos}건
+            복원 대기 방문 {app.restore.pendingVisits}건,{' '}
+            {restorePhotos.queued ?? `사진 ${app.restore.pendingPhotos}건`}
           </Text>
+          {restorePhotos.separate && <Text style={styles.body}>{restorePhotos.separate}</Text>}
           {app.restore.uncheckedPhotos > 0 && (
             <Text style={styles.body}>
               이전에 받은 사진 {app.restore.uncheckedPhotos}개는 점검을 기다립니다. 복원을 눌러
@@ -183,8 +191,7 @@ export default function AccountScreen() {
           )}
           {app.restore.damagedPhotos > 0 && (
             <Text style={styles.body}>
-              없거나 손상된 다운로드 {app.restore.damagedPhotos}개를 다시 받아야 합니다. 이전 파일은
-              보관합니다.
+              다시 받을 때 기존 파일은 그대로 둡니다.
             </Text>
           )}
           {app.restore.blocked > 0 && (

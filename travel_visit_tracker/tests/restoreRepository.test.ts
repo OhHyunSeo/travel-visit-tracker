@@ -389,6 +389,30 @@ describe('download receipts, integrity checks and non-overwriting repair', () =>
       replaceUri: path,
     });
   });
+  it('counts only the current damaged photo in the matching pending or blocked queue', async () => {
+    const { v, p, candidate } = await bind();
+    const next = photo(v, { revision: p.revision + 1 });
+    const restore = f.repo.restoration;
+    await restore.savePhotos(p.revision, page([next]), current);
+    await restore.recordFileCheck(candidate, 'missing', current);
+    await restore.blockPhoto(p, current);
+    expect(await restore.state()).toMatchObject({
+      pendingPhotos: 2,
+      damagedPhotos: 1,
+      queuedRepairs: 1,
+      blocked: 1,
+    });
+    // The other photo remains in the queue but no longer overlaps the repair.
+    f.db
+      .prepare("UPDATE restore_photos SET state='deleted' WHERE owner_id=? AND id=?")
+      .run(owner, p.id);
+    expect(await restore.state()).toMatchObject({
+      pendingPhotos: 1,
+      damagedPhotos: 1,
+      queuedRepairs: 0,
+      blocked: 0,
+    });
+  });
   it('atomically switches only the matching photo to a new path and retains the old receipt', async () => {
     const { p, path, candidate } = await bind();
     await f.repo.restoration.recordFileCheck(candidate, 'missing', current);

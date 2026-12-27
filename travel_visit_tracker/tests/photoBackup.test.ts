@@ -453,6 +453,8 @@ describe('manual account-confirmed photo backup', () => {
       skipped: 101,
     });
     expect(result.message).toContain('미지원 형식 34건, 파일 없음 34건, 크기 제한 33건');
+    expect(result.message).toContain('남은 101건은 전송 대기 중입니다.');
+    expect(result.message).not.toContain('원본');
     expect(result.message).not.toContain('synthetic-');
     expect(h.repository.pendingPhotoOperations).toHaveBeenCalledTimes(2);
     expect(h.send).toHaveBeenCalledTimes(2);

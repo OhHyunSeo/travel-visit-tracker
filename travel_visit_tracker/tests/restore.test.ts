@@ -378,7 +378,7 @@ describe('rechecking and repairing already restored photos', () => {
     expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 1 });
     const state = await f.repo.restoration.state();
     expect(state).toMatchObject({ damagedPhotos: 1, pendingPhotos: 1 });
-    expect(pendingRestoreNotice(session, owner, state)).toContain('다시 받을 사진 1장');
+    expect(pendingRestoreNotice(session, owner, state)).toBe('복원 대기 · 다시 받을 사진 1장');
     stage.mockRejectedValueOnce(new RestoreFileError('storage'));
     expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 1 });
     expect(files.get(original)).toEqual(new Uint8Array());
@@ -387,6 +387,9 @@ describe('rechecking and repairing already restored photos', () => {
       downloaded: 1,
       pending: 0,
     });
+    const finished = await f.repo.restoration.state();
+    expect(finished).toMatchObject({ damagedPhotos: 0, pendingPhotos: 0, queuedRepairs: 0 });
+    expect(pendingRestoreNotice(session, owner, finished)).toBeNull();
   });
   it('does not claim a healthy file is damaged after an unreadable-file or crypto/storage error', async () => {
     await coordinator.run(consent);

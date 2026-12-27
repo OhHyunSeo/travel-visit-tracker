@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { Photo } from '../domain/types';
 import { Button } from './Button';
+import { photoOpenError } from './backupSummary';
 import { colors, styles } from './theme';
 
 function PhotoFrame({ photo, label }: { photo: Photo; label: string }) {
@@ -19,7 +20,9 @@ function PhotoFrame({ photo, label }: { photo: Photo; label: string }) {
   return (
     <View style={gallery.frame}>
       {failed ? (
-        <Text style={styles.body}>사진을 열 수 없습니다. 기기에 저장된 파일을 확인해 주세요.</Text>
+        <Text style={styles.body} accessibilityLiveRegion="polite">
+          {photoOpenError(photo.uri)}
+        </Text>
       ) : (
         <Image
           source={{ uri: photo.uri }}

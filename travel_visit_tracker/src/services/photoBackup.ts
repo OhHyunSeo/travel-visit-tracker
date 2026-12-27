@@ -148,7 +148,7 @@ export class PhotoBackupCoordinator {
     };
     const paused = () =>
       result(
-        '계정이나 앱 상태가 바뀌어 사진 전송을 멈췄습니다. 원본과 대기 기록을 보존했습니다.',
+        '계정이나 앱 상태가 바뀌어 사진 전송을 멈췄습니다. 전송 대기 기록은 유지됩니다.',
         true,
       );
     try {
@@ -256,7 +256,7 @@ export class PhotoBackupCoordinator {
             `사진 ${acknowledged}장을 전송했습니다.`,
             heldPhotoIds.length ? '서버에서 삭제된 방문의 사진은 보내지 않았습니다.' : '',
             unverifiedPhotoIds.length
-              ? '방문 상태를 확인할 수 없는 사진은 기기에 보관했습니다.'
+              ? '방문 상태를 확인할 수 없는 사진은 보내지 않았습니다.'
               : '',
             `전송 대기 사진은 총 ${remaining}장입니다.`,
           ]
@@ -265,8 +265,8 @@ export class PhotoBackupCoordinator {
         );
       return result(
         remaining > 0
-          ? `사진 ${acknowledged}건을 전송했습니다. 남은 ${remaining}건은 원본을 보관하며 다음 수동 확인을 기다립니다.`
-          : `사진 ${acknowledged}건을 전송했습니다. 기기 원본은 유지하며 서버 사진은 기록 복원에서 받을 수 있습니다.`,
+          ? `사진 ${acknowledged}건을 전송했습니다. 남은 ${remaining}건은 전송 대기 중입니다. 파일을 확인한 뒤 사진 백업을 다시 눌러 주세요.`
+          : `사진 ${acknowledged}건을 전송했습니다. 백업한 사진은 기록 복원에서 받을 수 있습니다.`,
       );
     } catch (error) {
       if (!guard() || error instanceof PhotoBackupPaused) return paused();
@@ -281,7 +281,7 @@ export class PhotoBackupCoordinator {
       return result(
         error instanceof AuthError
           ? error.message
-          : '사진 백업을 마치지 못했습니다. 원본과 대기 기록을 보존했습니다. 다시 확인한 뒤 수동으로 시도해 주세요.',
+          : '사진 백업을 마치지 못했습니다. 전송 대기 기록은 유지됩니다. 다시 확인한 뒤 수동으로 시도해 주세요.',
       );
     }
   }

@@ -1064,7 +1064,13 @@ try {
     clock = start + 3000000;
     photoTime = start + 2000000;
     const firstId = await seedVisit(start);
-    const firstFile = await addPhoto(firstId, "png", png);
+    // Model two independent files. Only the synthetic selection disappears
+    // before import. The product backup must read the attachment, not the selection.
+    const selected = join(directory, `selection-${randomUUID()}.png`);
+    await writeFile(selected, png, { flag: "wx" });
+    const firstFile = await addPhoto(firstId, "png", await readFile(selected));
+    await rm(selected);
+    assert.deepEqual(await readFile(firstFile.filename), png);
     const returnId = await seedVisit(start + 1000000);
     const returnFile = await addPhoto(returnId, "png", otherPng);
     const attachments = [firstFile, returnFile];
@@ -1135,6 +1141,45 @@ try {
     assert.deepEqual((await receiving.pendingPhotoOperations()).map((op) => op.id),
       automatic ? [unsent.id] : []);
     assert.equal(snapshot.pending, automatic ? 1 : 0);
+    if (!automatic) {
+      // One missing download, one healthy sibling, and two intact local attachments.
+      const restoredPath = (uri: string) => {
+        assert.ok(restoredPhotoUri(uri));
+        return join(restoreFiles, uri.split("/").at(-1)!);
+      };
+      const missing = snapshot.photos.find((p) => p.id === firstFile.photo.id)!;
+      const sibling = snapshot.photos.find((p) => p.id === returnFile.photo.id)!;
+      await rm(restoredPath(missing.uri));
+      const attempts = restoreDownloads;
+      loseDownload = true;
+      assert.equal((await restore().run(consent(account))).downloaded, 0);
+      const waiting = await receiving.restoration.state();
+      assert.equal(waiting.pendingPhotos, 1);
+      assert.equal(waiting.damagedPhotos, 1);
+      assert.equal(waiting.queuedRepairs, 1);
+      assert.deepEqual((await receiving.snapshot(false)).photos, snapshot.photos);
+      assert.deepEqual(await readFile(restoredPath(sibling.uri)), otherPng);
+      const retried = await restore().run(consent(account));
+      assert.equal(retried.repaired, 1);
+      assert.equal(retried.downloaded, 1);
+      assert.equal((await restore().run(consent(account))).downloaded, 0);
+      assert.equal(restoreDownloads - attempts, 2);
+      const recovered = await receiving.restoration.state();
+      assert.equal(recovered.pendingPhotos, 0);
+      assert.equal(recovered.damagedPhotos, 0);
+      assert.equal(recovered.queuedRepairs, 0);
+      const after = (await receiving.snapshot(false)).photos;
+      assert.equal(after.length, 2);
+      const fresh = after.find((p) => p.id === missing.id)!;
+      assert.notEqual(fresh.uri, missing.uri);
+      assert.deepEqual({ ...fresh }, { ...missing, uri: fresh.uri });
+      assert.deepEqual(after.find((p) => p.id === sibling.id), sibling);
+      assert.deepEqual(await readFile(restoredPath(fresh.uri)), png);
+      assert.deepEqual(await readFile(restoredPath(sibling.uri)), otherPng);
+      assert.deepEqual(await readFile(firstFile.filename), png);
+      assert.deepEqual(await readFile(returnFile.filename), otherPng);
+      console.log("PASS: removed selection, one interrupted repair, intact sibling and local copies");
+    }
   }
   assert.deepEqual(await readFile(fileURLToPath(localPhoto.uri)), otherPng);
   assert.deepEqual(await readFile(developmentPhoto.filename), otherPng);

@@ -1,21 +1,49 @@
 import { sessionOwner, type Session } from '../services/authClient';
 import type { VisitBackupState } from '../storage/outbox';
-import type { RestoreState } from '../storage/restore';
+import { restoredPhotoUri, type RestoreState } from '../storage/restore';
 
-export function pendingRestoreNotice(session: Session | null, ownerId: string, state: RestoreState) {
+// This only selects help text. Recovery still requires an exact receipt in the repository.
+export function photoOpenError(uri: string) {
+  const path = uri.startsWith('file://') ? uri.split('/').slice(-2).join('/') : uri;
+  return restoredPhotoUri(path)
+    ? '사진을 열 수 없습니다. 같은 계정의 ‘기록 복원’에서 내려받은 사진을 점검해 주세요.'
+    : '사진을 열 수 없습니다. 직접 붙인 사진을 백업했다면 새 기기에서 같은 계정으로 받아 보세요.';
+}
+
+// A failed download may already be in the queue. Only combine matching photo IDs.
+export function restorePhotoLabels({ pendingPhotos, damagedPhotos, queuedRepairs }: RestoreState) {
+  const separate = damagedPhotos - queuedRepairs;
+  return {
+    queued:
+      queuedRepairs === 0
+        ? null
+        : queuedRepairs === pendingPhotos
+          ? `다시 받을 사진 ${queuedRepairs}장`
+          : `사진 ${pendingPhotos}장 중 ${queuedRepairs}장 다시 받기`,
+    separate: separate > 0 ? `${pendingPhotos ? '별도로 ' : ''}다시 받을 사진 ${separate}장` : null,
+  };
+}
+
+export function pendingRestoreNotice(
+  session: Session | null,
+  ownerId: string,
+  state: RestoreState,
+) {
   if (!session || sessionOwner(session) !== ownerId) return null;
-  const { pendingVisits, pendingPhotos, blocked, damagedPhotos, uncheckedPhotos } = state;
+  const { pendingVisits, pendingPhotos, blocked, uncheckedPhotos } = state;
+  const photos = restorePhotoLabels(state);
   const lines: string[] = [];
   if (pendingVisits || pendingPhotos) {
     const counts = [
       pendingVisits && `방문 ${pendingVisits}건`,
-      pendingPhotos && `사진 ${pendingPhotos}장`,
-    ].filter(Boolean).join(' · ');
+      pendingPhotos && (photos.queued ?? `사진 ${pendingPhotos}장`),
+    ]
+      .filter(Boolean)
+      .join(' · ');
     lines.push(`복원 대기 · ${counts}`);
     if (blocked) lines.push(`이 중 ${blocked}건은 기기의 변경사항이나 파일을 확인해 주세요.`);
   }
-  // A repair can already be in the download queue. Do not add these counts together.
-  if (damagedPhotos) lines.push(`다시 받을 사진 ${damagedPhotos}장`);
+  if (photos.separate) lines.push(photos.separate);
   if (uncheckedPhotos) lines.push(`받은 사진 ${uncheckedPhotos}장 점검 대기`);
   return lines.join('\n') || null;
 }

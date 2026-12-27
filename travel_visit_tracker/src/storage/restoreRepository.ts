@@ -124,8 +124,16 @@ export class RestoreRepository {
         "SELECT count(*) AS count,coalesce(sum(state='blocked'),0) AS blocked FROM restore_photos WHERE owner_id=? AND state IN ('pending','blocked')",
         this.ownerId,
       );
-      const files = await this.db.first<{ unchecked: number; damaged: number }>(
-        "SELECT coalesce(sum(f.state='unchecked'),0) AS unchecked,coalesce(sum(f.state IN ('missing','damaged')),0) AS damaged FROM restore_files f JOIN photos p ON p.owner_id=f.owner_id AND p.id=f.photo_id AND p.uri=f.uri JOIN visits v ON v.owner_id=p.owner_id AND v.id=p.visit_id WHERE f.owner_id=? AND v.deleted_at IS NULL AND v.source='gps'",
+      const files = await this.db.first<{ unchecked: number; damaged: number; queued: number }>(
+        `SELECT count(CASE WHEN f.state='unchecked' THEN 1 END) AS unchecked,
+                count(CASE WHEN f.state IN ('missing','damaged') THEN 1 END) AS damaged,
+                count(CASE WHEN f.state IN ('missing','damaged') AND r.id IS NOT NULL THEN 1 END) AS queued
+           FROM restore_files f
+           JOIN photos p ON p.owner_id=f.owner_id AND p.id=f.photo_id AND p.uri=f.uri
+           JOIN visits v ON v.owner_id=p.owner_id AND v.id=p.visit_id
+           LEFT JOIN restore_photos r ON r.owner_id=f.owner_id AND r.id=f.photo_id
+                                    AND r.state IN ('pending','blocked')
+          WHERE f.owner_id=? AND v.deleted_at IS NULL AND v.source='gps'`,
         this.ownerId,
       );
       return {
@@ -137,6 +145,7 @@ export class RestoreRepository {
         ...(v?.count ? await this.photoHolds() : {}),
         uncheckedPhotos: files?.unchecked ?? 0,
         damagedPhotos: files?.damaged ?? 0,
+        queuedRepairs: files?.queued ?? 0,
       };
     });
   }

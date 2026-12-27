@@ -16,10 +16,10 @@ export type PhotoTransport = (
   init: RequestInit,
 ) => Promise<Pick<Response, 'ok' | 'status' | 'body'>>;
 const fileMessages = {
-  unsupported: '아직 지원하지 않는 사진 형식입니다. 원본은 기기에 보관합니다.',
+  unsupported: '아직 지원하지 않는 사진 형식입니다. 전송 대기는 유지합니다.',
   missing: '기기에 저장된 사진 파일을 찾지 못했습니다. 전송 대기는 유지합니다.',
-  tooLarge: '10MiB를 넘는 사진은 아직 전송하지 않습니다. 원본은 기기에 보관합니다.',
-  invalid: '사진 파일을 확인하지 못했습니다. 원본과 전송 대기는 유지합니다.',
+  tooLarge: '10MiB를 넘는 사진은 아직 전송하지 않습니다. 전송 대기는 유지합니다.',
+  invalid: '사진 파일을 확인하지 못했습니다. 전송 대기는 유지합니다.',
 };
 export class PhotoFileError extends Error {
   constructor(readonly reason: keyof typeof fileMessages) {
@@ -216,7 +216,7 @@ export class PhotoSyncClient {
             ? '다시 로그인한 뒤 사진 백업을 확인해 주세요. 대기 기록을 보존했습니다.'
             : response.status === 409
               ? '사진 또는 부모 방문의 서버 상태와 충돌했습니다. 대기 기록을 보존했습니다.'
-              : '사진을 전송하지 못했습니다. 원본과 대기 기록을 보존했습니다.',
+              : '사진을 전송하지 못했습니다. 전송 대기 기록은 유지됩니다.',
           response.status,
         );
       }
@@ -236,7 +236,7 @@ export class PhotoSyncClient {
       return await Promise.race([readResponse(), deadline]);
     } catch (error) {
       if (error instanceof AuthError || error instanceof PhotoFileError) throw error;
-      throw new AuthError('사진 저장 응답을 받지 못했습니다. 원본과 대기 기록을 보존했습니다.');
+      throw new AuthError('사진 저장 응답을 받지 못했습니다. 전송 대기 기록은 유지됩니다.');
     } finally {
       clearTimeout(timeout);
       controller.abort();
