@@ -6,6 +6,7 @@ export type RegionFeature = Feature<
 >;
 export type Region = {
   id: string;
+  province?: string;
   name: string;
   sourceName: string;
   feature: RegionFeature;

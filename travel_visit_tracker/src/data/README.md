@@ -14,7 +14,9 @@
 | 원본 라이선스 안내  | Creative Commons Attribution 3.0                                                                                                          |
 | 앱 보관 파일        | korea-adm2.json, korea-adm2.metadata.json                                                                                                 |
 
-앱의 비율 분모는 실제 파일의 228개이며 현재 대한민국의 공식 시·군·구 수라고 표현하지 않는다. 표시 이름 일부를 한국어로 바꾸고 방문·선택 여부를 런타임 속성으로 추가하지만 원본 도형은 보존한다.
+수집 비율은 앱에 담긴 228개 경계를 기준으로 계산합니다. 전남 영광군의 경계가 빠져 있어 전남은 21곳으로 표시됩니다. [한글 이름과 시·도](korea-adm2.labels.ts)는 기존 지역 ID로 연결하고, 이름이 겹치는 곳은 ‘서울 강서구’, ‘부산 강서구’처럼 구분합니다. 원본 도형과 저장된 방문의 지역 ID는 바꾸지 않습니다.
+
+시·도 구분은 경계 자료의 연도에 맞췄습니다. 예를 들어 군위군은 [2020년 말 행정구역](https://www.mois.go.kr/frt/bbs/type001/commonSelectBoardArticle.do?bbsId=BBSMSTR_000000000055&nttId=85154)을 기준으로 경북에 포함됩니다. [2023년 대구 편입](https://www.mois.go.kr/frt/bbs/type010/commonSelectBoardArticle.do?bbsId=BBSMSTR_000000000008&nttId=97607) 같은 이후 변경 사항은 최신 경계로 교체할 때 함께 확인해야 합니다.
 
 원본 API 메타데이터와 실제 다운로드 수, 저장 파일 해시는 metadata에 남겼다. geometry 검사에서는 닫힌 ring, 좌표 범위, 고유 ID, hole / MultiPolygon 처리와 강남구 내부 좌표를 확인한다.
 

@@ -10,22 +10,31 @@ export type RegionHistory = {
 
 export type HistoryFilter = 'all' | 'photos' | 'revisited';
 
+type SearchableRegion = Pick<Region, 'name' | 'sourceName' | 'province'>;
+const normalize = (text: string) => text.toLowerCase().replace(/\s+/g, '');
+
+export function regionMatcher(query: string) {
+  const term = normalize(query);
+  return (region: SearchableRegion) => {
+    if (!term) return true;
+    const { province, name, sourceName } = region;
+    const qualified = province && !name.startsWith(province + ' ') ? province + name : name;
+    return normalize(qualified).includes(term) || normalize(sourceName).includes(term);
+  };
+}
+
 export function filterRegionHistory(
   history: RegionHistory[],
-  regions: ReadonlyMap<string, Pick<Region, 'name' | 'sourceName'>>,
+  regions: ReadonlyMap<string, SearchableRegion>,
   query: string,
   filter: HistoryFilter,
 ): RegionHistory[] {
-  const term = query.toLowerCase().replace(/\s+/g, '');
-  if (!term && filter === 'all') return history;
+  const matches = regionMatcher(query);
+  if (!query.trim() && filter === 'all') return history;
   return history.filter((group) => {
     if (filter === 'photos' && !group.photos.length) return false;
     if (filter === 'revisited' && group.visits.length < 2) return false;
-    if (!term) return true;
-    const region = regions.get(group.regionId);
-    return [region?.name ?? '기록한 지역', region?.sourceName ?? ''].some((name) =>
-      name.toLowerCase().replace(/\s+/g, '').includes(term),
-    );
+    return matches(regions.get(group.regionId) ?? { name: '기록한 지역', sourceName: '' });
   });
 }
 

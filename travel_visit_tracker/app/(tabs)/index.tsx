@@ -15,6 +15,7 @@ import { regions, regionById, regionPack } from '../../src/data/regions';
 import { collectionStats, newRegionReward, type LiveCollection } from '../../src/domain/collection';
 import type { Candidate } from '../../src/domain/types';
 import { dwellPolicy } from '../../src/domain/dwell';
+import { regionMatcher } from '../../src/domain/regionHistory';
 import type { SavedBackgroundMap } from '../../src/services/backgroundMapDisplay';
 import { getSavedBackgroundMap } from '../../src/services/savedBackgroundMap';
 import { useAppStore } from '../../src/store/useAppStore';
@@ -113,9 +114,7 @@ export default function MapScreen() {
     stats.visited.has(reward.regionId)
       ? reward
       : null;
-  const filtered = regions
-    .filter((r) => `${r.name} ${r.sourceName}`.toLowerCase().includes(query.toLowerCase()))
-    .slice(0, 40);
+  const filtered = useMemo(() => regions.filter(regionMatcher(query)).slice(0, 40), [query]);
   return (
     <SafeAreaView
       edges={['top', 'left', 'right']}

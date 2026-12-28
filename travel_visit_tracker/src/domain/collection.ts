@@ -26,6 +26,32 @@ export function collectionStats(visits: Visit[], packRegionIds: Set<string>) {
   };
 }
 
+type District = { id: string; name: string };
+export type ProvinceProgress = {
+  name: string;
+  collected: District[];
+  remaining: District[];
+};
+
+// Count each bundled shape once, regardless of the number of visits to it.
+export function provinceProgress(
+  ids: ReadonlySet<string>,
+  labels: Readonly<Record<string, readonly [string, string]>>,
+  visited: ReadonlySet<string>,
+) {
+  const groups = new Map<string, ProvinceProgress>();
+  for (const [id, [province, name]] of Object.entries(labels)) {
+    if (!ids.has(id)) continue;
+    let group = groups.get(province);
+    if (!group) {
+      group = { name: province, collected: [], remaining: [] };
+      groups.set(province, group);
+    }
+    (visited.has(id) ? group.collected : group.remaining).push({ id, name });
+  }
+  return [...groups.values()];
+}
+
 export type LiveCollection = {
   ownerId: string;
   candidate: Candidate | null;

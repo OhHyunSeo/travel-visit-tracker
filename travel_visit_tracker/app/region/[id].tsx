@@ -192,6 +192,7 @@ export default function RegionScreen() {
                 )}
                 <Button
                   title="이 방문 삭제"
+                  accessibilityLabel={`이 방문 삭제, ${region?.name ?? '방문 지역'}, ${new Date(visit.confirmedAt).toLocaleString('ko-KR')}`}
                   secondary
                   disabled={app.busy}
                   onPress={() => confirmDelete(visit)}
