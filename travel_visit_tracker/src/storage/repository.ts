@@ -1,6 +1,6 @@
 import { UserFacingError } from '../domain/userFacingError';
 import { migrateSchema } from './migrations';
-import { RestoreRepository } from './restoreRepository';
+import { RestoreRepository, retireDeletedVisitDownloads } from './restoreRepository';
 import { dwellPolicy } from '../domain/dwell';
 import { readSnapshotManifest, type PhotoSnapshotManifest } from '../services/photoSnapshot';
 import type {
@@ -1163,8 +1163,11 @@ export class Repository {
         id,
         this.ownerId,
       );
-      if (visit.source === 'gps')
+      if (visit.source === 'gps') {
+        if (this.ownerId !== 'guest')
+          await retireDeletedVisitDownloads(this.db, this.ownerId, new Set([id.toLowerCase()]));
         await this.enqueue(operationId, 'visit', id, 'delete', { id, deletedAt: now }, now);
+      }
       // Legacy absolute paths and current relative paths can point at the same copy.
       // Check all owners, including photos retained under a remote deletion conflict.
       const unused: string[] = [];

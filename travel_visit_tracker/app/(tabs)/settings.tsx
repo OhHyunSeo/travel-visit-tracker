@@ -10,7 +10,13 @@ import { Button } from '../../src/ui/Button';
 import { colors, styles } from '../../src/ui/theme';
 import { router } from 'expo-router';
 import { useAuthStore } from '../../src/store/useAuthStore';
-import { backupActivity, backupSummary, previousTransferMessage } from '../../src/ui/backupSummary';
+import {
+  backupActivity,
+  backupSummary,
+  photoDeletionWarning,
+  previousTransferMessage,
+  syncedPhotoDeletion,
+} from '../../src/ui/backupSummary';
 import { locationReception, recordingStatus } from '../../src/ui/recordingStatus';
 
 const modeLabels: Record<TrackingDiagnostics['collectorMode'], string> = {
@@ -230,8 +236,10 @@ export default function SettingsScreen() {
               </Text>
               <Text style={styles.body}>
                 기록 탭에서 지역을 열고 ‘이 방문 삭제’를 누르면 해당 방문과 연결된 사진이 앱에서
-                사라집니다. 기기 사진첩의 원본은 남습니다. 계정의 방문 삭제 요청은 다음 방문 백업 때
-                전송됩니다. 서버에 저장된 사진 파일은 바로 지워지지 않습니다.
+                사라집니다. {photoDeletionWarning()}
+              </Text>
+              <Text style={styles.body}>
+                계정의 방문 삭제 요청은 다음 방문 백업 때 전송됩니다. {syncedPhotoDeletion}
               </Text>
             </>
           )}

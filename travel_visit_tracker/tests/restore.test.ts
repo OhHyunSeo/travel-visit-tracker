@@ -388,6 +388,23 @@ describe('manual restoration coordinator', () => {
     expect((await f.repo.snapshot(false)).visits).toHaveLength(0);
     expect(f.db.prepare('SELECT * FROM photos').all()).toHaveLength(1);
   });
+  it('retires a pending download when its visit is deleted even if the next photo list fails', async () => {
+    failDownload = true;
+    expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 1 });
+    visits[0] = { ...visits[0], revision: 2, deletedAt: epoch + 500000 };
+    send
+      .mockImplementationOnce(async () => serve(visits, 1, 'visits'))
+      .mockRejectedValueOnce(Error('interrupted photo list'));
+    const result = await coordinator.run(consent);
+    expect(result.message).toMatch(/서버|복원/);
+    expect(result.pending).toBe(0);
+    const state = await f.repo.restoration.state();
+    expect(state).toMatchObject({ visitCursor: 2, photoCursor: 1, pendingPhotos: 0, blocked: 0 });
+    expect(pendingRestoreNotice(session, owner, state)).toBeNull();
+    expect((await f.repo.snapshot(false)).visits).toEqual([]);
+    expect(await f.repo.restoration.nextPhotos()).toEqual([]);
+    expect(stage).not.toHaveBeenCalled();
+  });
   it('rejects stale consent and coalesces only the same current account', async () => {
     expect(await coordinator.run({ ...consent, token: 'wrong' })).toMatchObject({
       ownerId: null,

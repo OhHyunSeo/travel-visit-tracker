@@ -31,6 +31,50 @@ const matchesPhoto = (row: Row | null, photo: RemotePhoto): boolean => {
     return false;
   }
 };
+// Called inside the transaction that deletes a visit, locally or during restore.
+// The parent ID lives in the payload. Read the pending queue in bounded batches
+// without advancing the download cursor or touching files and uploads.
+export async function retireDeletedVisitDownloads(
+  db: SqlConnection,
+  ownerId: string,
+  deletedVisits: ReadonlySet<string>,
+) {
+  let after = '';
+  while (true) {
+    const rows = await db.all<Pick<Row, 'id' | 'revision' | 'payload'>>(
+      `SELECT id,revision,payload FROM restore_photos
+       WHERE owner_id=? AND state IN ('pending','blocked') AND id>? ORDER BY id LIMIT 100`,
+      ownerId,
+      after,
+    );
+    const ids: string[] = [];
+    for (const row of rows) {
+      let photo: RemotePhoto;
+      try {
+        photo = remotePhoto(JSON.parse(row.payload));
+      } catch {
+        // An unreadable row is not evidence that its visit was deleted.
+        continue;
+      }
+      if (
+        photo.id === row.id &&
+        photo.revision === row.revision &&
+        deletedVisits.has(photo.visitId)
+      )
+        ids.push(row.id);
+    }
+    if (ids.length)
+      await db.run(
+        `UPDATE restore_photos SET state='deleted',problem=NULL
+         WHERE owner_id=? AND state IN ('pending','blocked') AND id IN (${ids.map(() => '?').join(',')})`,
+        ownerId,
+        ...ids,
+      );
+    if (rows.length < 100) return;
+    after = rows[rows.length - 1].id;
+  }
+}
+
 export class RestoreRepository {
   constructor(
     private db: SqlConnection,
@@ -260,6 +304,7 @@ export class RestoreRepository {
         limit,
       );
       let applied = 0;
+      const deletedVisits = new Set<string>();
       for (const row of rows) {
         const v = remoteVisit(JSON.parse(row.payload)),
           locals = await this.rows('visits', v.id),
@@ -268,6 +313,7 @@ export class RestoreRepository {
         if (locals.length > 1 || (local && local.source !== 'gps')) problem = 'conflict';
         else if (await this.localChanges(v.id)) problem = 'localChanges';
         else if (v.deletedAt !== null) {
+          deletedVisits.add(v.id);
           if (local && local.deleted_at === null)
             await this.db.run(
               'UPDATE visits SET deleted_at=? WHERE owner_id=? AND id=?',
@@ -307,6 +353,8 @@ export class RestoreRepository {
         await this.scan('visit', v.revision);
         if (!problem) applied++;
       }
+      if (deletedVisits.size)
+        await retireDeletedVisitDownloads(this.db, this.ownerId, deletedVisits);
       return { seen: rows.length, applied, lastRevision: rows.at(-1)?.revision ?? 0 };
     });
   }

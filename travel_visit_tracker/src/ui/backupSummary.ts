@@ -2,6 +2,18 @@ import { sessionOwner, type Session } from '../services/authClient';
 import type { VisitBackupState } from '../storage/outbox';
 import { restoredPhotoUri, type RestoreState } from '../storage/restore';
 
+// A restored or attached copy may be the only one on the device.
+export function photoDeletionWarning(heldCount = 0) {
+  const warning =
+    heldCount > 0
+      ? `이 중 ${heldCount}장은 서버에 백업되지 않았습니다. 삭제하면 이 앱에서 다시 받을 수 없습니다.`
+      : '백업하지 않은 사진은 삭제하면 다시 받을 수 없습니다.';
+  return `${warning} 필요한 사진은 앱 밖에도 사본이 있는지 먼저 확인해 주세요. 기기 사진첩은 변경하지 않습니다.`;
+}
+
+export const syncedPhotoDeletion =
+  '서버에 삭제가 반영되면 이 방문과 사진은 다시 받을 수 없습니다. 서버에 저장된 사진 파일은 바로 지워지지 않습니다.';
+
 // This only selects help text. Recovery still requires an exact receipt in the repository.
 export function photoOpenError(uri: string, held = false) {
   if (held)

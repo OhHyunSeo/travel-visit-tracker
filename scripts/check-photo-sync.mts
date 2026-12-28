@@ -52,6 +52,7 @@ import {
 
 const require = createRequire(new URL("../backend/server.js", import.meta.url));
 const { createBackend } = require("./src/app.js");
+const snapshots = require("./scripts/storage-snapshot.js");
 const sharp = require("sharp");
 const directory = await mkdtemp(
   join(tmpdir(), "trip-painting-photo-sync-check-"),
@@ -98,20 +99,24 @@ async function serverFileHashes(
   return result;
 }
 
-try {
-  await mkdir(attachmentDirectory);
+const originalStorage = { dbPath: join(directory, "server.sqlite"), uploadsDir: serverUploads };
+async function startBackend(storage: typeof originalStorage, port = 0) {
   backend = await createBackend({
     jwtSecret: randomBytes(32).toString("hex"),
-    dbPath: join(directory, "server.sqlite"),
-    uploadsDir: serverUploads,
+    ...storage,
     logging: false,
   });
-  server = await new Promise<Server>((resolve, reject) => {
-    const listener = backend!.app.listen(0, "127.0.0.1", () =>
+  return new Promise<Server>((resolve, reject) => {
+    const listener = backend!.app.listen(port, "127.0.0.1", () =>
       resolve(listener),
     );
     listener.once("error", reject);
   });
+}
+
+try {
+  await mkdir(attachmentDirectory);
+  server = await startBackend(originalStorage);
   const apiUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const auth = new AuthClient();
   const accountA = await auth.signIn(
@@ -665,10 +670,10 @@ try {
       },
     };
   };
-  const restore = () =>
+  const restore = (getRepository = restoredRepository, getSession = () => restoreSession) =>
     new RestoreCoordinator(
-      () => restoreSession,
-      async () => restoredRepository(),
+      getSession,
+      async () => getRepository(),
       new RestoreClient(restoreSend, true),
       stageRestored,
       async (candidate: RestoredPhotoFile): Promise<RestoredFileCondition> => {
@@ -1253,6 +1258,110 @@ try {
     [accountC.user.id, visibleId]));
   assert.deepEqual(guestQueue(), retainedQueue);
   console.log("PASS: guest import with automatic visit backup off/on, GPS revisits, development isolation, repeated restore and retained local attachment");
+
+  // AT-18/19/20: a second login deletes the more recent visit. Lose the reply,
+  // then recover the server from a snapshot before either client can reconcile.
+  const loginAgain = () => auth.signIn(apiUrl, emptyAccount.user.email, "synthetic-guest-import-password");
+  const importedOwner = sessionOwner(emptyAccount);
+  restoreSession = await loginAgain();
+  assert.equal(sessionOwner(restoreSession), importedOwner);
+  await restoredRepository().activateOwner();
+  const source = await repositoryForOwner(importedOwner);
+  await source.activateOwner();
+  const beforeDelete = await source.snapshot(false);
+  const [region] = groupRegionHistory(beforeDelete.visits, beforeDelete.photos);
+  assert.equal(region.visits.length, 2);
+  const [removed, remainingVisit] = region.visits;
+  const removedPhoto = beforeDelete.photos.find(p => p.visitId === removed.id)!;
+  const retainedPhoto = beforeDelete.photos.find(p => p.visitId === remainingVisit.id)!;
+  const keepFile = join(restoreFiles, retainedPhoto.uri.split("/").at(-1)!);
+  assert.deepEqual(await readFile(keepFile), png);
+  const deleteId = randomUUID();
+  await restoredRepository().deleteVisit(removed.id, deleteId, clock, [removedPhoto.id]);
+  const beforeAck = await countServer("visit_sync_operations");
+  const statuses: number[] = [];
+  const resendDeletion = () => new VisitBackupCoordinator(
+    () => restoreSession, async () => restoredRepository(),
+    new VisitSyncClient(async (url, init) => {
+      const response = await fetch(url, init);
+      statuses.push(response.status);
+      if (statuses.length === 1) {
+        await response.body?.cancel();
+        throw new Error("synthetic deletion response loss");
+      }
+      return response;
+    }, true), () => clock,
+  ).run(true);
+  assert.equal((await resendDeletion()).acknowledged, 0);
+  assert.deepEqual(statuses, [200]);
+  assert.equal(await countServer("visit_sync_operations"), beforeAck + 1);
+  const changesAfterDeletion = await countServer("visit_changes");
+  const queuedDeleteIds = async () => (await restoredRepository().pendingVisitOperations()).map(op => op.id);
+  assert.deepEqual(await queuedDeleteIds(), [deleteId]);
+  restoreDatabase.close();
+  restoreDatabase = new DatabaseSync(restorePath);
+
+  const port = (server.address() as { port: number }).port;
+  await new Promise<void>((resolve, reject) =>
+    server!.close(error => error ? reject(error) : resolve()));
+  server = undefined;
+  await backend!.close();
+  backend = undefined;
+  const offlineCopy = join(directory, "snapshot");
+  const replacement = join(directory, "replacement");
+  const inventory = await snapshots.backup(originalStorage, offlineCopy);
+  assert.deepEqual(await snapshots.restore(offlineCopy, replacement), inventory);
+  // Preserve the API origin (part of the owner key), but rotate the test secret
+  // so both independent clients must authenticate again.
+  server = await startBackend(snapshots.storage(replacement), port);
+  const initialDownloads = restoreDownloads;
+  let sourceLogin = emptyAccount;
+  const pullSource = () => restore(() => source, () => sourceLogin).run(consent(sourceLogin));
+  assert.match((await pullSource()).message, /다시 로그인/);
+  assert.deepEqual(await source.snapshot(false), beforeDelete);
+  assert.equal((await resendDeletion()).acknowledged, 0);
+  assert.deepEqual(statuses, [200, 401]);
+  assert.deepEqual(await queuedDeleteIds(), [deleteId]);
+  restoreSession = await loginAgain();
+  assert.equal((await resendDeletion()).acknowledged, 1);
+  assert.deepEqual(statuses, [200, 401, 200]);
+  assert.deepEqual(await queuedDeleteIds(), []);
+  assert.equal(await countServer("visit_sync_operations"), beforeAck + 1);
+  assert.equal(await countServer("visit_changes"), changesAfterDeletion);
+  sourceLogin = await loginAgain();
+  assert.equal(sessionOwner(sourceLogin), importedOwner);
+  for (const run of [pullSource, () => restore().run(consent(restoreSession)), pullSource]) {
+    const result = await run();
+    assert.equal(result.paused, false);
+    assert.equal(result.pending, 0);
+    assert.equal(result.downloaded, 0);
+    assert.match(result.message, /서버의 방문과 이전 다운로드/);
+  }
+  for (const repo of [source, restoredRepository()]) {
+    const visible = await repo.snapshot(false);
+    assert.deepEqual(visible.visits.map(v => v.id), [remainingVisit.id]);
+    assert.deepEqual(visible.photos.map(p => [p.id, p.visitId]), [[retainedPhoto.id, remainingVisit.id]]);
+    assert.equal(visible.pending, 0);
+    assert.equal((await repo.restoration.state()).pendingVisits, 0);
+    assert.equal((await repo.restoration.state()).pendingPhotos, 0);
+  }
+  assert.equal(restoreDownloads, initialDownloads);
+  assert.deepEqual(await readFile(keepFile), png);
+  for (const [id, status] of [[removedPhoto.id, 404], [retainedPhoto.id, 200]] as const) {
+    for (const variant of ["original", "thumbnail"]) {
+      const response = await fetch(`${apiUrl}/api/visit-photos/${id}/${variant}`, {
+        headers: { Authorization: `Bearer ${sourceLogin.token}` },
+      });
+      assert.equal(response.status, status);
+      if (status === 404) await response.body?.cancel();
+      else {
+        const image = Buffer.from(await response.arrayBuffer());
+        if (variant === "original") assert.deepEqual(image, png);
+        else assert.equal((await sharp(image).metadata()).format, "jpeg");
+      }
+    }
+  }
+  console.log("PASS: two logins, server snapshot recovery, lost deletion ACK, reauthentication, duplicate-free replay and surviving photo");
   assert.deepEqual(accountRows(sessionOwner(accountA)), originalA);
   assert.deepEqual(restoreDatabase.prepare("PRAGMA foreign_key_check").all(), []);
   assert.equal(loads, disposals);

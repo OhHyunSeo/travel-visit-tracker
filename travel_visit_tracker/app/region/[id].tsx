@@ -11,6 +11,7 @@ import { getRepository } from '../../src/storage/database';
 import type { RestoredPhotoFile } from '../../src/storage/restore';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { useAppStore } from '../../src/store/useAppStore';
+import { photoDeletionWarning, syncedPhotoDeletion } from '../../src/ui/backupSummary';
 import { Button } from '../../src/ui/Button';
 import { RegionPhotos } from '../../src/ui/RegionPhotos';
 import { ScreenBackButton } from '../../src/ui/ScreenBackButton';
@@ -102,13 +103,13 @@ export default function RegionScreen() {
       : '방문 기록을';
     const message = [
       `${date}의 ${target} 여행색칠에서 삭제할까요?`,
-      heldByVisit.has(visit.id) &&
-        `이 중 ${heldByVisit.get(visit.id)}장은 서버에 백업되지 않았습니다. 삭제하면 이 앱에서 다시 받을 수 없습니다.`,
-      photoIds.length > 0 && '기기 사진첩의 원본은 남습니다.',
+      photoIds.length > 0 && photoDeletionWarning(heldByVisit.get(visit.id)),
       visit.source === 'gps' &&
         !heldByVisit.has(visit.id) &&
         app.backupOwnerId !== 'guest' &&
-        '다음 방문 백업 때 삭제 요청을 보냅니다. 서버에 저장된 사진 파일은 바로 지워지지 않습니다.',
+        (photoIds.length
+          ? `다음 방문 백업 때 삭제 요청을 보냅니다. ${syncedPhotoDeletion}`
+          : '다음 방문 백업 때 삭제 요청을 보냅니다.'),
     ]
       .filter(Boolean)
       .join('\n\n');

@@ -2,7 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { sessionOwner, type Session } from '../src/services/authClient';
 import type { VisitBackupState } from '../src/storage/outbox';
 import { emptyRestoreState } from '../src/storage/restore';
-import { backupSummary, pendingRestoreNotice, photoOpenError } from '../src/ui/backupSummary';
+import {
+  backupSummary,
+  pendingRestoreNotice,
+  photoDeletionWarning,
+  photoOpenError,
+  syncedPhotoDeletion,
+} from '../src/ui/backupSummary';
+
+it('explains possible copy loss without promising that a gallery original still exists', () => {
+  expect(photoDeletionWarning()).toContain('백업하지 않은 사진');
+  expect(photoDeletionWarning(2)).toContain('이 중 2장');
+  for (const warning of [photoDeletionWarning(), photoDeletionWarning(2)]) {
+    expect(warning).toContain('앱 밖에도 사본');
+    expect(warning).toContain('기기 사진첩은 변경하지 않습니다');
+    expect(warning).not.toContain('원본은 남습니다');
+  }
+  expect(syncedPhotoDeletion).toContain('다시 받을 수 없습니다');
+  expect(syncedPhotoDeletion).toContain('바로 지워지지 않습니다');
+});
 
 const session: Session = {
   user: { id: 1, username: 'test', email: 'test@example.invalid' },

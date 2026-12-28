@@ -29,6 +29,102 @@ async function queue(v = visit(), p = photo(v)) {
 }
 const uri = () => `visit-photos/restored-${randomUUID()}.png`;
 describe('restoration data preservation and queues', () => {
+  it('drops only a confirmed local deletion’s pending downloads, retaining its outgoing deletion', async () => {
+    const { v, p } = await queue();
+    const restore = f.repo.restoration;
+    const missing = photo(v, { revision: 2 });
+    const path = uri();
+    await restore.completePhoto(p, path, current);
+    await restore.savePhotos(1, page([missing]), current);
+    const before = await restore.state();
+    const id = randomUUID();
+    await expect(f.repo.deleteVisit(v.id, id, epoch + 500000, [])).rejects.toThrow(/사진/);
+    expect(await restore.state()).toEqual(before);
+    expect(await f.repo.deleteVisit(v.id, id, epoch + 500000, [p.id])).toEqual([path]);
+    expect(await f.repo.pendingVisitOperations()).toMatchObject([{ id, operation: 'delete' }]);
+    expect(await restore.state()).toMatchObject({ pendingPhotos: 0, photoCursor: 2 });
+    expect(await restore.nextPhotos()).toEqual([]);
+    expect(await restore.completePhoto(missing, uri(), current)).toBe(false);
+  });
+  it('retires downloads in the deletion transaction without touching sibling visits or upload holds', async () => {
+    const restore = f.repo.restoration;
+    const deleted = visit(),
+      sibling = visit({ revision: 2 }),
+      held = visit({ revision: 3 });
+    await restore.saveVisits(0, page([deleted, sibling, held]), current);
+    await restore.applyVisits(current);
+    const pending = Array.from({ length: 101 }, (_, i) => photo(deleted, { revision: i + 1 }));
+    const healthy = photo(sibling, { revision: 102 }),
+      waiting = photo(held, { revision: 103 });
+    await restore.savePhotos(0, page(pending.slice(0, 100)), current);
+    await restore.savePhotos(100, page([pending[100], healthy, waiting]), current);
+    await restore.blockPhoto(pending[0], current);
+    await f.repo.addPhoto({
+      id: randomUUID(),
+      visitId: held.id,
+      uri: uri(),
+      createdAt: epoch + 450000,
+    });
+    const upload = await f.repo.pendingPhotoOperations();
+    await restore.saveVisits(
+      3,
+      page(
+        [deleted, held].map((v, i) => ({
+          ...v,
+          revision: i + 4,
+          deletedAt: epoch + 500000,
+        })),
+      ),
+      current,
+    );
+    const before = await restore.state();
+    f.db.exec(`CREATE TRIGGER fail_retire BEFORE UPDATE ON restore_photos
+      WHEN NEW.state='deleted' BEGIN SELECT RAISE(ABORT, 'retire failed'); END`);
+    await expect(restore.applyVisits(current)).rejects.toThrow(/retire failed/);
+    expect(await restore.state()).toEqual(before);
+    expect((await f.repo.snapshot(false)).visits).toHaveLength(3);
+    f.db.exec('DROP TRIGGER fail_retire');
+    await restore.applyVisits(current);
+    expect(await restore.state()).toMatchObject({
+      pendingPhotos: 2,
+      pendingVisits: 1,
+      blocked: 1,
+      photoScan: before.photoScan,
+      photoCursor: 103,
+      heldPhotoIds: [upload[0].entityId],
+    });
+    expect(await restore.nextPhotos()).toEqual([healthy, waiting]);
+    expect(await f.repo.pendingPhotoOperations()).toEqual(upload);
+    expect(
+      f.db
+        .prepare(
+          "SELECT count(*) AS n FROM restore_photos WHERE state='deleted' AND problem IS NULL",
+        )
+        .get(),
+    ).toEqual({ n: 101 });
+  });
+  it('leaves another account with the same IDs and unverifiable pending rows alone', async () => {
+    const { v, p } = await queue();
+    const other = new Repository(f.connection, 'account:synthetic:other');
+    await other.activateOwner();
+    await other.restoration.saveVisits(0, page([v]), current);
+    await other.restoration.applyVisits(current);
+    await other.restoration.savePhotos(0, page([p]), current);
+    await f.repo.activateOwner();
+    const restore = f.repo.restoration;
+    const broken = photo(v, { revision: 2 });
+    await restore.savePhotos(1, page([broken]), current);
+    f.db
+      .prepare('UPDATE restore_photos SET payload=? WHERE owner_id=? AND id=?')
+      .run('{', owner, broken.id);
+    await restore.saveVisits(1, page([{ ...v, revision: 2, deletedAt: epoch + 500000 }]), current);
+    await restore.applyVisits(current);
+    expect(
+      f.db.prepare("SELECT id FROM restore_photos WHERE owner_id=? AND state='pending'").all(owner),
+    ).toEqual([{ id: broken.id }]);
+    await other.activateOwner();
+    expect(await other.restoration.nextPhotos()).toEqual([p]);
+  });
   it('keeps unreadable visit changes out of photo transfers without hiding local data', async () => {
     const { v } = await queue();
     const id = randomUUID();
