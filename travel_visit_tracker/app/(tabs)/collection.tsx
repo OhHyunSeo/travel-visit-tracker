@@ -10,6 +10,7 @@ import {
 } from '../../src/domain/collection';
 import { regions, regionPack } from '../../src/data/regions';
 import { useAppStore } from '../../src/store/useAppStore';
+import { VisitGuide } from '../../src/ui/VisitGuide';
 import { colors, styles } from '../../src/ui/theme';
 const ids = new Set(regions.map((r) => r.id));
 export default function CollectionScreen() {
@@ -57,10 +58,16 @@ export default function CollectionScreen() {
           <Text style={styles.body}>
             {stats.percentage.toFixed(1)}% 색칠했어요 · {regionPack.year} 경계 팩 기준
           </Text>
-          <Text style={styles.text}>
-            총 방문 {stats.visitCount}회 · 재방문 {stats.revisitCount}회
-          </Text>
-          <Text style={styles.body}>여러 번 다녀온 곳도 배지에는 한 번만 반영돼요.</Text>
+          {stats.count === 0 ? (
+            <VisitGuide context="collection" />
+          ) : (
+            <>
+              <Text style={styles.text}>
+                총 방문 {stats.visitCount}회 · 재방문 {stats.revisitCount}회
+              </Text>
+              <Text style={styles.body}>여러 번 다녀온 곳도 배지에는 한 번만 반영돼요.</Text>
+            </>
+          )}
         </View>
         <View style={{ gap: 8 }}>
           <Text style={styles.heading} accessibilityRole="header">

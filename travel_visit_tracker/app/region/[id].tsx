@@ -13,6 +13,7 @@ import { useAuthStore } from '../../src/store/useAuthStore';
 import { useAppStore } from '../../src/store/useAppStore';
 import { photoDeletionWarning, syncedPhotoDeletion } from '../../src/ui/backupSummary';
 import { Button } from '../../src/ui/Button';
+import { VisitGuide } from '../../src/ui/VisitGuide';
 import { RegionPhotos } from '../../src/ui/RegionPhotos';
 import { ScreenBackButton } from '../../src/ui/ScreenBackButton';
 import { colors, styles } from '../../src/ui/theme';
@@ -148,9 +149,7 @@ export default function RegionScreen() {
             </Text>
             {region && visits.length === 0 && (
               <View style={styles.card}>
-                <Text style={styles.body}>
-                  자동 기록을 켜고 이 지역에 5분 이상 머무르면 지도가 색칠됩니다.
-                </Text>
+                <VisitGuide context="region" />
               </View>
             )}
             {visits.length > 0 && heldByVisit.has(visits[0].id) && (

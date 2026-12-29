@@ -13,6 +13,7 @@ import { useAppStore } from '../../src/store/useAppStore';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import { pendingRestoreNotice } from '../../src/ui/backupSummary';
 import { Button } from '../../src/ui/Button';
+import { VisitGuide } from '../../src/ui/VisitGuide';
 import { colors, styles } from '../../src/ui/theme';
 
 const filters = [
@@ -22,14 +23,13 @@ const filters = [
 ] as const;
 
 export default function RecordsScreen() {
-  const { visits, photos, recording, backupOwnerId, restore } = useAppStore();
+  const { visits, photos, backupOwnerId, restore } = useAppStore();
   const { session } = useAuthStore();
   const history = useMemo(() => groupRegionHistory(visits, photos), [visits, photos]);
   return (
     <RecordsList
       key={backupOwnerId}
       history={history}
-      recording={recording}
       guest={backupOwnerId === 'guest'}
       restoreNotice={pendingRestoreNotice(session, backupOwnerId, restore)}
     />
@@ -38,12 +38,10 @@ export default function RecordsScreen() {
 
 function RecordsList({
   history,
-  recording,
   guest,
   restoreNotice,
 }: {
   history: RegionHistory[];
-  recording: boolean;
   guest: boolean;
   restoreNotice: string | null;
 }) {
@@ -130,19 +128,11 @@ function RecordsList({
             <View style={{ gap: 16 }}>
               <View style={styles.card}>
                 <Text style={styles.heading}>첫 여행을 기다리고 있어요</Text>
-                <Text style={styles.body}>
-                  {recording
-                    ? '기록이 켜져 있어요. 내 지도에서 방문 확인 시간을 볼 수 있습니다.'
-                    : '기록 방식을 고르고 한 지역에 5분 이상 머물러 보세요.'}
-                </Text>
+                <VisitGuide context="records" />
                 <Text style={styles.body}>
                   방문이 저장되면 여기에서 여행 사진을 붙일 수 있어요. 다시 찾은 곳은 같은 카드에
                   모아 드려요.
                 </Text>
-                <Button
-                  title={recording ? '내 지도에서 확인' : '기록 방식 선택'}
-                  onPress={() => router.navigate(recording ? '/' : '/(tabs)/settings')}
-                />
               </View>
               {!restoreNotice && (
                 <View style={styles.card}>

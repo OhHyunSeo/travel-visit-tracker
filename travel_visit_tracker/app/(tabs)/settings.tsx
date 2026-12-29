@@ -45,7 +45,7 @@ export default function SettingsScreen() {
   const latestGpsVisit = app.visits.find((visit) => visit.source === 'gps');
   const reception = locationReception(app, now);
   return (
-    <SafeAreaView edges={['top']} style={styles.screen}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.eyebrow}>YOUR JOURNEY, YOUR CONTROL</Text>
         <Text style={styles.title}>기록 설정</Text>

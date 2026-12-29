@@ -207,8 +207,8 @@ export default function MapScreen() {
           </View>
         ) : (
           <View style={[styles.card, compact && { padding: 12, gap: 8 }]}>
-            <View style={styles.row}>
-              <View style={{ flex: 1 }}>
+            <View style={firstVisit && compact ? { gap: 8 } : styles.row}>
+              <View style={firstVisit && compact ? undefined : { flex: 1 }}>
                 <Text style={styles.heading}>
                   {firstVisit
                     ? '첫 지역을 색칠해 보세요'
@@ -225,22 +225,33 @@ export default function MapScreen() {
                     recording.stopPending || recording.interrupted ? 'polite' : 'none'
                   }
                 >
-                  {celebrating
-                    ? '처음 방문한 지역을 색칠했어요'
-                    : (recording.waitingHint ?? (app.message || '5분 이상 머문 지역을 색칠해요'))}
+                  {firstVisit && Platform.OS === 'web'
+                    ? '지도와 수집 현황을 둘러보세요. 방문 기록은 휴대폰 앱에서 시작할 수 있어요.'
+                    : celebrating
+                      ? '처음 방문한 지역을 색칠했어요'
+                      : (recording.waitingHint ?? (app.message || '5분 이상 머문 지역을 색칠해요'))}
                 </Text>
                 {waiting && <DwellProgress candidate={candidate} />}
               </View>
-              <Button
-                title={recording.action}
-                disabled={app.busy || Platform.OS === 'web'}
-                onPress={() =>
-                  app.recording || recording.stopPending
-                    ? void app.tracking(false)
-                    : router.push('/(tabs)/settings')
-                }
-              />
+              {Platform.OS !== 'web' && (
+                <Button
+                  title={recording.action}
+                  disabled={app.busy}
+                  onPress={() =>
+                    app.recording || recording.stopPending
+                      ? void app.tracking(false)
+                      : router.push('/(tabs)/settings')
+                  }
+                />
+              )}
             </View>
+            {firstVisit && (
+              <Button
+                title="수집 현황 둘러보기"
+                secondary
+                onPress={() => router.navigate('/(tabs)/collection')}
+              />
+            )}
           </View>
         )}
       </ScrollView>
