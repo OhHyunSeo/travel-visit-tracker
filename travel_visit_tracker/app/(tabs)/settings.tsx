@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Linking, Platform, ScrollView, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, Linking, Platform, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppStore } from '../../src/store/useAppStore';
 import { regionPack } from '../../src/data/regions';
@@ -8,7 +8,7 @@ import type { TrackingDiagnostics } from '../../src/domain/types';
 import { BackgroundMapStatus } from '../../src/ui/BackgroundMapStatus';
 import { Button } from '../../src/ui/Button';
 import { colors, styles } from '../../src/ui/theme';
-import { router } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useAuthStore } from '../../src/store/useAuthStore';
 import {
   backupActivity,
@@ -36,6 +36,23 @@ export default function SettingsScreen() {
   const summary = backupSummary(auth.session, app.backupOwnerId, app.backup);
   const activity = backupActivity(app);
   const [showPrivacy, setShowPrivacy] = useState(false);
+  const scroll = useRef<ScrollView>(null);
+  const title = useRef<Text>(null);
+  const { intent } = useLocalSearchParams<{ intent?: string }>();
+  useFocusEffect(
+    useCallback(() => {
+      // Only a recording shortcut should move an already mounted settings tab.
+      if (intent !== 'recording') return;
+      const frame = requestAnimationFrame(() => {
+        scroll.current?.scrollTo({ y: 0, animated: false });
+        if (Platform.OS !== 'web' && title.current) {
+          AccessibilityInfo.sendAccessibilityEvent(title.current, 'focus');
+        }
+        router.setParams({ intent: undefined });
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [intent]),
+  );
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 4_000);
@@ -46,9 +63,11 @@ export default function SettingsScreen() {
   const reception = locationReception(app, now);
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView ref={scroll} contentContainerStyle={styles.content}>
         <Text style={styles.eyebrow}>YOUR JOURNEY, YOUR CONTROL</Text>
-        <Text style={styles.title}>기록 설정</Text>
+        <Text ref={title} accessible accessibilityRole="header" style={styles.title}>
+          기록 설정
+        </Text>
         <View style={styles.card}>
           <Text style={styles.heading}>
             {recording.interrupted || recording.stopPending ? recording.heading : '자동 방문 기록'}
@@ -109,10 +128,12 @@ export default function SettingsScreen() {
                 <>
                   <Text style={styles.body}>
                     {summary.kind === 'guest' ? '로그인 없이 시작할 수 있어요. ' : ''}
-                    앱을 보고 있을 때만 기록하려면 ‘앱을 사용하는 동안’ 위치 접근을 허용해 주세요.
+                    ‘앱을 사용하는 동안’ 위치 접근을 허용해 주세요. 다른 앱으로 옮기거나 화면을
+                    잠그면 기록이 잠시 멈춰요.
                   </Text>
                   <Button
                     title="화면을 켠 동안 기록"
+                    accessibilityLabel="화면을 켠 동안 기록, 이 앱을 보고 있을 때만 위치 사용"
                     disabled={app.busy}
                     onPress={() => {
                       void app.tracking(true, false);
@@ -124,6 +145,7 @@ export default function SettingsScreen() {
                   </Text>
                   <Button
                     title="화면 잠금 중에도 기록"
+                    accessibilityLabel="화면 잠금 중에도 기록, 위치 항상 허용 필요"
                     secondary
                     disabled={app.busy}
                     onPress={() => {

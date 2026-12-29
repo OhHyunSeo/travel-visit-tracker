@@ -3,13 +3,17 @@ import type { AppSnapshot } from '../domain/types';
 
 export type GuideContext = 'collection' | 'records' | 'region';
 
+export const recordingSettings = {
+  pathname: '/(tabs)/settings',
+  params: { intent: 'recording' },
+} as const;
+
 // These destinations only navigate. Choosing a recording mode is a separate action.
 export function visitGuide(
   context: GuideContext,
   { recording, status }: Pick<AppSnapshot, 'recording' | 'status'>,
   web: boolean,
 ) {
-  const settings = '/(tabs)/settings' as const;
   if (web)
     return {
       hint: '여기서는 지역을 둘러볼 수 있어요. 방문을 기록하려면 휴대폰 앱을 열어 주세요.',
@@ -20,7 +24,7 @@ export function visitGuide(
     return {
       hint: '기록 저장은 멈췄어요. 설정에서 위치 수집 종료를 다시 시도해 주세요.',
       action: '종료 상태 확인',
-      route: settings,
+      route: recordingSettings,
     };
   if (recording)
     return {
@@ -32,14 +36,14 @@ export function visitGuide(
     return {
       hint: '기록이 중단됐어요. 설정에서 이유를 확인하고 다시 시작할 수 있어요.',
       action: '기록 설정 확인',
-      route: settings,
+      route: recordingSettings,
     };
   const hints = {
     collection: '기록을 켜고 한 지역에 5분 동안 머물면 첫 발자국 배지를 받아요.',
     records: '기록 방식을 고르고 한 지역에 5분 이상 머물러 보세요.',
     region: '기록을 켜고 이 지역에서 5분 동안 위치가 확인되면 지도가 색칠돼요.',
   };
-  return { hint: hints[context], action: '기록 방식 선택', route: settings };
+  return { hint: hints[context], action: '기록 방식 선택', route: recordingSettings };
 }
 
 export function recordingStatus({

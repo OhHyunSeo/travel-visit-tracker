@@ -20,7 +20,7 @@ import type { SavedBackgroundMap } from '../../src/services/backgroundMapDisplay
 import { getSavedBackgroundMap } from '../../src/services/savedBackgroundMap';
 import { useAppStore } from '../../src/store/useAppStore';
 import { RegionMap } from '../../src/ui/RegionMap';
-import { recordingStatus } from '../../src/ui/recordingStatus';
+import { recordingSettings, recordingStatus } from '../../src/ui/recordingStatus';
 import { Button } from '../../src/ui/Button';
 import { colors, styles } from '../../src/ui/theme';
 
@@ -240,7 +240,7 @@ export default function MapScreen() {
                   onPress={() =>
                     app.recording || recording.stopPending
                       ? void app.tracking(false)
-                      : router.push('/(tabs)/settings')
+                      : router.navigate(recordingSettings)
                   }
                 />
               )}
