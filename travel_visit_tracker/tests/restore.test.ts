@@ -146,13 +146,27 @@ describe('explicit recovery of one previously uploaded attachment', () => {
       expect(await f.repo.restoration.uploadedAttachment(p.id)).toBeNull();
       expect(await coordinator.run(chosen)).toMatchObject({ downloaded: 0 });
       expect(send).toHaveBeenCalledTimes(1);
-      expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, checked: listed ? 1 : 0 });
+      expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, checked: 1 });
       await f.repo.restoration.rewindFileChecks(() => true);
       expect((await f.repo.restoration.fileChecks()).map((c) => c.uri)).toEqual([fresh.uri]);
       expect(await f.repo.pendingPhotoOperations()).toEqual([]);
       expect(f.db.prepare("SELECT uri FROM restore_files WHERE state='preserved'").get()).toEqual({
         uri,
       });
+    },
+  );
+  it.each([true, false])(
+    'checks a recovered copy on the first restore (listed %s)',
+    async (listed) => {
+      const chosen = await uploaded(listed);
+      expect(await coordinator.run(chosen)).toMatchObject({ repaired: 1 });
+      const [fresh] = (await f.repo.snapshot(false)).photos;
+      files.delete(fresh.uri);
+      expect(await coordinator.run(consent)).toMatchObject({ checked: 1, repaired: 1, pending: 0 });
+      const [replacement] = (await f.repo.snapshot(false)).photos;
+      expect(replacement.uri).not.toBe(fresh.uri);
+      expect(files.get(replacement.uri)).toEqual(bytes);
+      expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, checked: 1 });
     },
   );
   it('keeps a photo that reappears while its backup is downloading', async () => {
@@ -297,6 +311,75 @@ describe('manual restoration coordinator', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it.each(['available', 'deleted'])(
+    'skips one missing original and resumes when %s',
+    async (next) => {
+      const first = photos[0];
+      visits.push(visit({ revision: 2 }));
+      photos.push(photo(visits[1], { revision: 2 }));
+      const original = send.getMockImplementation()!;
+      send.mockImplementation(async (...args) =>
+        String(args[0]).endsWith(first.originalPath)
+          ? new Response(null, { status: 404 })
+          : original(...args),
+      );
+      expect(await coordinator.run(consent)).toMatchObject({ downloaded: 1, pending: 1 });
+      expect((await f.repo.snapshot(false)).photos.map((p) => p.id)).toEqual([photos[1].id]);
+      expect(
+        f.db.prepare('SELECT state,problem FROM restore_photos WHERE id=?').get(first.id),
+      ).toEqual({ state: 'pending', problem: 'serverMissing' });
+      expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 1 });
+      send.mockImplementation(original);
+      send.mockClear();
+      if (next === 'deleted') visits[0] = { ...visits[0], revision: 3, deletedAt: epoch + 600000 };
+      const expected = next === 'deleted' ? 0 : 1;
+      expect(await coordinator.run(consent)).toMatchObject({ downloaded: expected, pending: 0 });
+      expect(send).toHaveBeenCalledTimes(2 + expected);
+      expect(stage).toHaveBeenCalledTimes(1 + expected);
+    },
+  );
+  it.each([401, 500])('keeps the queue and stops on an original HTTP %s', async (status) => {
+    photos.push(photo(visits[0], { revision: 2 }));
+    const original = send.getMockImplementation()!;
+    send.mockImplementation(async (...args) =>
+      String(args[0]).endsWith(photos[0].originalPath)
+        ? new Response(null, { status })
+        : original(...args),
+    );
+    expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 2 });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+  it('distinguishes an unavailable copy from a separate repair while protecting unsent photos', async () => {
+    visits.push(visit({ revision: 2 }));
+    photos.push(photo(visits[1], { revision: 2 }));
+    expect(await coordinator.run(consent)).toMatchObject({ downloaded: 2 });
+    const local = photo(visits[0], { revision: 3 });
+    await f.repo.addPhoto({
+      id: local.id,
+      visitId: local.visitId,
+      createdAt: local.createdAt,
+      uri: 'visit-photos/kept.png',
+    });
+    visits[0] = { ...visits[0], revision: 3, deletedAt: epoch + 600000 };
+    files.clear();
+    failDownload = true;
+    await coordinator.run(consent);
+    const mixed = await f.repo.restoration.state();
+    expect(mixed).toMatchObject({
+      heldPhotoIds: [local.id],
+      unavailablePhotos: 1,
+      pendingPhotos: 1,
+      damagedPhotos: 1,
+    });
+    expect(pendingRestoreNotice(session, owner, mixed)).toContain('다시 받을 사진 1장');
+    expect(await coordinator.run(consent)).toMatchObject({ repaired: 1 });
+    const state = await f.repo.restoration.state();
+    expect(state).toMatchObject({ unavailablePhotos: 1, damagedPhotos: 0, pendingPhotos: 0 });
+    const notice = pendingRestoreNotice(session, owner, state);
+    expect(notice).toContain('서버에서 방문이 삭제되어 사진 1장은 다시 받을 수 없습니다.');
+    expect(notice).not.toContain('다시 받을 사진');
+    expect((await f.repo.pendingPhotoOperations()).map((op) => op.entityId)).toEqual([local.id]);
   });
   it('limits new files to 20 and resumes the remainder on the next explicit run', async () => {
     photos = Array.from({ length: 21 }, (_, i) => photo(visits[0], { revision: i + 1 }));

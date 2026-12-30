@@ -5,6 +5,7 @@ import {
   mkdir,
   readFile,
   readdir,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -393,6 +394,29 @@ try {
   assert.deepEqual(await serverFileHashes(), firstFiles);
   assert.deepEqual(await readFile(first.filename), png);
   database.exec("DROP TRIGGER fail_photo_ack");
+
+  // A receipt survived but the server file did not. If the replacement cannot
+  // be linked, the client must retain the same operation and its local copy.
+  const serverOriginal = async () =>
+    (await backend!.db.get(
+      "SELECT filename FROM visit_photos WHERE user_id=? AND id=?",
+      [accountA.user.id, first.photo.id],
+    )).filename;
+  const oldName = await serverOriginal();
+  await rename(join(serverUploads, oldName), join(directory, "removed-from-server.png"));
+  const missingFiles = await serverFileHashes();
+  await backend!.db.exec(
+    "CREATE TRIGGER skip_repair BEFORE UPDATE OF filename ON visit_photos BEGIN SELECT RAISE(IGNORE); END;",
+  );
+  const failedRepair = await coordinator().run(consentA);
+  assert.equal(failedRepair.acknowledged, 0);
+  assert.equal(requests.at(-1)?.status, 500);
+  assert.deepEqual(await pendingIds(), [first.photo.id]);
+  assert.equal((await repository.pendingPhotoOperations())[0].id, firstOperation.id);
+  assert.equal(photoMetadata(first.photo.id).uploaded_at, null);
+  assert.deepEqual(await readFile(first.filename), png);
+  assert.deepEqual(await serverFileHashes(), missingFiles);
+  await backend!.db.exec("DROP TRIGGER skip_repair");
   const replayed = await coordinator().run(consentA);
   assert.equal(replayed.acknowledged, 1);
   assert.deepEqual(await repository.photoBackupState(), {
@@ -405,13 +429,16 @@ try {
     photoMetadata(first.photo.id).original_path,
     `/api/visit-photos/${first.photo.id}/original`,
   );
-  assert.deepEqual(await serverFileHashes(), firstFiles);
+  const newName = await serverOriginal();
+  assert.notEqual(newName, oldName);
+  assert.deepEqual(await serverFileHashes(), { ...missingFiles, [newName]: hash(png) });
+  assert.deepEqual(await readFile(join(serverUploads, newName)), png);
   assert.deepEqual(await readFile(first.filename), png);
   assert.equal(await countServer("visit_photos"), 1);
   assert.equal(await countServer("photo_sync_operations"), 1);
   assert.deepEqual(
-    requests.slice(0, 3).map(({ status: _status, ...request }) => request),
-    Array.from({ length: 3 }, () => ({
+    requests.slice(0, 4).map(({ status: _status, ...request }) => request),
+    Array.from({ length: 4 }, () => ({
       operationId: firstOperation.id,
       photoId: first.photo.id,
       visitId,

@@ -314,6 +314,81 @@ it('replays a stored operation after discarding its unread HTTP response', async
   assert.deepEqual(await files(), before);
 });
 
+async function storedPair(value) {
+  const row = await backend.db.get(
+    'SELECT filename,thumbnail_filename FROM visit_photos WHERE user_id=? AND id=?',
+    [users[0], value.id],
+  );
+  return {
+    original: path.join(config.uploadsDir, row.filename),
+    thumbnail: path.join(config.uploadsDir, 'thumbnails', row.thumbnail_filename),
+  };
+}
+
+it('repairs a missing original on replay after a lost response without adding a revision', async () => {
+  const value = metadata();
+  const ignored = await upload(value);
+  assert.equal(ignored.status, 200);
+  await ignored.body.cancel();
+  const before = await storedPair(value);
+  const route = '/api/visit-photos/' + value.id + '/original';
+  await fs.rename(before.original, path.join(directory, 'isolated.png'));
+  assert.equal((await request(route)).status, 404);
+  assert.equal((await upload(value, { bytes: otherPng })).status, 409);
+  assert.deepEqual(await storedPair(value), before);
+  const responses = await Promise.all([upload(value), upload(value)]);
+  for (const response of responses) {
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).acknowledgedId, value.operationId);
+  }
+  const original = await request(route);
+  assert.equal(original.status, 200);
+  assert.deepEqual(Buffer.from(await original.arrayBuffer()), png);
+  const after = await storedPair(value);
+  assert.notEqual(after.original, before.original);
+  assert.equal(after.thumbnail, before.thumbnail);
+  assert.equal(Object.keys(await files()).length, 2);
+  assert.deepEqual(await counts(), {
+    visit_photos: 1,
+    visit_photo_changes: 1,
+    photo_sync_operations: 1,
+  });
+});
+
+it('repairs damaged photo bytes under fresh names only after a matching retry commits', async () => {
+  const value = metadata();
+  const { photo } = await (await upload(value)).json();
+  const before = await storedPair(value);
+  const broken = Buffer.from(png);
+  broken[broken.length - 1] ^= 1;
+  await fs.writeFile(before.original, broken);
+  await fs.rename(before.thumbnail, path.join(directory, 'isolated.jpg'));
+  const damaged = await files();
+  const retry = { ...value, operationId: randomUUID() };
+  await backend.db.exec(
+    "CREATE TRIGGER fail_repair BEFORE INSERT ON photo_sync_operations BEGIN SELECT RAISE(ABORT, 'synthetic receipt failure'); END;",
+  );
+  assert.equal((await upload(retry)).status, 500);
+  assert.deepEqual(await storedPair(value), before);
+  assert.deepEqual(await files(), damaged);
+  await backend.db.exec('DROP TRIGGER fail_repair');
+  assert.deepEqual(await (await upload(retry)).json(), { acknowledgedId: retry.operationId, photo });
+  const after = await storedPair(value);
+  assert.notEqual(after.original, before.original);
+  assert.notEqual(after.thumbnail, before.thumbnail);
+  assert.deepEqual(await fs.readFile(before.original), broken);
+  assert.deepEqual(Buffer.from(await (await request(photo.originalPath)).arrayBuffer()), png);
+  assert.deepEqual(
+    Buffer.from(await (await request(photo.thumbnailPath)).arrayBuffer()),
+    await fs.readFile(path.join(directory, 'isolated.jpg')),
+  );
+  assert.deepEqual(await counts(), {
+    visit_photos: 1,
+    visit_photo_changes: 1,
+    photo_sync_operations: 2,
+  });
+});
+
 it('retains metadata, byte hashes and replay receipts after server database close and reopening', async () => {
   const value = metadata();
   const saved = await (await upload(value)).json();

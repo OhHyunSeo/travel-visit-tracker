@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { FlatList, Image, Pressable, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -36,7 +36,8 @@ export default function RecordsScreen() {
   );
 }
 
-function RecordsList({
+// Periodic status refreshes can leave the history and restore notice unchanged.
+const RecordsList = memo(function RecordsList({
   history,
   guest,
   restoreNotice,
@@ -196,4 +197,4 @@ function RecordsList({
       />
     </SafeAreaView>
   );
-}
+});

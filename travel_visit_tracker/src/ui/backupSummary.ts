@@ -25,7 +25,12 @@ export function photoOpenError(uri: string, held = false) {
 }
 
 // A failed download may already be in the queue. Only combine matching photo IDs.
-export function restorePhotoLabels({ pendingPhotos, damagedPhotos, queuedRepairs }: RestoreState) {
+export function restorePhotoLabels({
+  pendingPhotos,
+  damagedPhotos,
+  queuedRepairs,
+  unavailablePhotos,
+}: RestoreState) {
   const separate = damagedPhotos - queuedRepairs;
   return {
     queued:
@@ -34,7 +39,14 @@ export function restorePhotoLabels({ pendingPhotos, damagedPhotos, queuedRepairs
         : queuedRepairs === pendingPhotos
           ? `다시 받을 사진 ${queuedRepairs}장`
           : `사진 ${pendingPhotos}장 중 ${queuedRepairs}장 다시 받기`,
-    separate: separate > 0 ? `${pendingPhotos ? '별도로 ' : ''}다시 받을 사진 ${separate}장` : null,
+    separate:
+      [
+        separate > 0 && `${pendingPhotos ? '별도로 ' : ''}다시 받을 사진 ${separate}장`,
+        unavailablePhotos > 0 &&
+          `서버에서 방문이 삭제되어 사진 ${unavailablePhotos}장은 다시 받을 수 없습니다.`,
+      ]
+        .filter(Boolean)
+        .join('\n') || null,
   };
 }
 
@@ -79,15 +91,19 @@ export const previousTransferMessage =
   '이전 작업을 마무리하고 있습니다. 끝나면 백업과 복원을 시작할 수 있습니다.';
 
 export function nextVisitCheck(backup: VisitBackupState) {
-  if (!backup.autoEnabled || !backup.pendingVisits || backup.pauseReason || backup.nextAttemptAt === null)
+  if (
+    !backup.autoEnabled ||
+    !backup.pendingVisits ||
+    backup.pauseReason ||
+    backup.nextAttemptAt === null
+  )
     return null;
   return Math.min(backup.nextAttemptAt, backup.connectionCheckAt ?? Infinity);
 }
 
 export function backupSummary(session: Session | null, ownerId: string, backup: VisitBackupState) {
   // Session and SQLite snapshots can arrive in either order during an account switch.
-  if ((session ? sessionOwner(session) : 'guest') !== ownerId)
-    return { kind: 'loading' } as const;
+  if ((session ? sessionOwner(session) : 'guest') !== ownerId) return { kind: 'loading' } as const;
   if (!session) return { kind: 'guest' } as const;
 
   const needsLogin = !session.token || backup.pauseReason === 'authentication';

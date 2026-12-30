@@ -498,13 +498,14 @@ describe('download receipts, integrity checks and non-overwriting repair', () =>
       queuedRepairs: 1,
       blocked: 1,
     });
-    // The other photo remains in the queue but no longer overlaps the repair.
+    // The other photo is still queued. The deleted one can no longer be fetched.
     f.db
       .prepare("UPDATE restore_photos SET state='deleted' WHERE owner_id=? AND id=?")
       .run(owner, p.id);
     expect(await restore.state()).toMatchObject({
       pendingPhotos: 1,
-      damagedPhotos: 1,
+      damagedPhotos: 0,
+      unavailablePhotos: 1,
       queuedRepairs: 0,
       blocked: 0,
     });

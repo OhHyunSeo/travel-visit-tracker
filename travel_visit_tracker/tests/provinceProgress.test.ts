@@ -87,6 +87,24 @@ describe('collection by province in the bundled 2020 pack', () => {
     expect(names('중구')).toHaveLength(6);
   });
 
+  it('matches across the province boundary only from the start of the province', () => {
+    expect(names('남구')).toEqual(['강남구', '광주 남구', '대구 남구', '부산 남구', '울산 남구']);
+    expect(names('북구')).toEqual([
+      '강북구',
+      '광주 북구',
+      '대구 북구',
+      '부산 북구',
+      '성북구',
+      '울산 북구',
+    ]);
+    expect(names('울강')).toEqual([]);
+    expect(names('전남구례')).toEqual(['구례군']);
+    expect(names('경북 구미')).toEqual(['구미시']);
+    expect(names('서울 강서구')).toEqual(['서울 강서구']);
+    expect(names('부산강서구')).toEqual(['부산 강서구']);
+    expect(names(' GANGSEO-gu ')).toEqual(['부산 강서구', '서울 강서구']);
+  });
+
   it.each([
     [126.85, 37.55, '서울 강서구'],
     [128.91, 35.17, '부산 강서구'],

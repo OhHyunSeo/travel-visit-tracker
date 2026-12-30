@@ -18,8 +18,16 @@ export function regionMatcher(query: string) {
   return (region: SearchableRegion) => {
     if (!term) return true;
     const { province, name, sourceName } = region;
-    const qualified = province && !name.startsWith(province + ' ') ? province + name : name;
-    return normalize(qualified).includes(term) || normalize(sourceName).includes(term);
+    const area = normalize(province ?? '');
+    const district = normalize(
+      province && name.startsWith(province + ' ') ? name.slice(province.length + 1) : name,
+    );
+    return (
+      area.includes(term) ||
+      district.includes(term) ||
+      (area + district).startsWith(term) ||
+      normalize(sourceName).includes(term)
+    );
   };
 }
 

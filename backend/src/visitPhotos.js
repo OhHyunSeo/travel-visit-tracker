@@ -55,6 +55,27 @@ async function writeCreated(filename, buffer, created) {
     await file.close();
   }
 }
+
+async function ensurePhotoFile(directory, previous, suffix, bytes, created) {
+  if (previous != null) {
+    if (!/^[A-Za-z0-9_-]+\.(png|jpe?g)$/i.test(previous))
+      throw new Error('Invalid stored photo filename.');
+    const current = path.join(directory, previous);
+    try {
+      const info = await fs.lstat(current);
+      if (!info.isFile()) throw new Error('Expected a regular photo file.');
+      if (info.size === bytes.length && (await fs.readFile(current)).equals(bytes))
+        return previous;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  // Missing or different bytes must never overwrite a previously stored file.
+  const filename = randomUUID() + suffix;
+  await writeCreated(path.join(directory, filename), bytes, created);
+  return filename;
+}
+
 function createVisitPhotos(db, authenticate, uploadsDir) {
   const router = express.Router();
   router.use(authenticate);
@@ -168,22 +189,34 @@ function createVisitPhotos(db, authenticate, uploadsDir) {
               'PHOTO_CONFLICT',
               'The photo ID was already used with different data.',
             );
-          if (receipt) {
-            if (!existing || receipt.photo_id !== existing.id)
-              throw new Error('Photo receipt has no matching attachment.');
-            return existing;
-          }
+          if (receipt && (!existing || receipt.photo_id !== existing.id))
+            throw new Error('Photo receipt has no matching attachment.');
+          // A receipt proves a prior commit, not that the files are still readable.
+          const filename = await ensurePhotoFile(
+            uploadsDir,
+            existing?.filename,
+            mimeType === 'image/png' ? '.png' : '.jpg',
+            req.file.buffer,
+            created,
+          );
+          const thumbnailFilename = await ensurePhotoFile(
+            path.join(uploadsDir, 'thumbnails'),
+            existing?.thumbnail_filename,
+            '_thumb.jpg',
+            thumbnail,
+            created,
+          );
           let stored = existing;
-          if (!stored) {
-            const filename = `${randomUUID()}.${mimeType === 'image/png' ? 'png' : 'jpg'}`;
-            const thumbnailFilename = `${randomUUID()}_thumb.jpg`;
-            // The attachment stays byte-for-byte intact; only its thumbnail is re-encoded.
-            await writeCreated(path.join(uploadsDir, filename), req.file.buffer, created);
-            await writeCreated(
-              path.join(uploadsDir, 'thumbnails', thumbnailFilename),
-              thumbnail,
-              created,
-            );
+          if (existing) {
+            if (created.length) {
+              const updated = await transaction.run(
+                'UPDATE visit_photos SET filename=?,thumbnail_filename=? WHERE user_id=? AND id=?',
+                [filename, thumbnailFilename, req.user.id, values.id],
+              );
+              if (updated.changes !== 1) throw new Error('Photo repair did not commit.');
+            }
+            if (receipt) return existing;
+          } else {
             const change = await transaction.run(
               'INSERT INTO visit_photo_changes(user_id,photo_id) VALUES (?,?)',
               [req.user.id, values.id],

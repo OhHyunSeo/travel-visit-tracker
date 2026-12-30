@@ -180,6 +180,7 @@ export class RestoreCoordinator {
       }
       // Drain deletions before discovering/downloading photos, including after a restart.
       let photosRemain = false;
+      let missingOnServer = 0;
       let unchecked = 0;
       if (!visitsRemain) {
         for (let page = 0; page < 10; page++) {
@@ -222,7 +223,7 @@ export class RestoreCoordinator {
         const seen = new Set<string>();
         let wrapped = state.photoScan === 0,
           scanned = 0;
-        scan: while (scanned < 1000 && downloaded < 20) {
+        scan: while (scanned < 1000 && downloaded + missingOnServer < 20) {
           const photos = await repository.nextPhotos();
           check();
           if (!photos.length) {
@@ -232,7 +233,8 @@ export class RestoreCoordinator {
             continue;
           }
           for (const photo of photos) {
-            if (seen.has(photo.id) || scanned >= 1000 || downloaded >= 20) break scan;
+            if (seen.has(photo.id) || scanned >= 1000 || downloaded + missingOnServer >= 20)
+              break scan;
             seen.add(photo.id);
             scanned++;
             const disposition = await repository.photoDisposition(photo, current);
@@ -241,7 +243,17 @@ export class RestoreCoordinator {
             let file: RestoredFile | undefined,
               keep = false;
             try {
-              const bytes = await this.client.download(session, photo);
+              let bytes: Uint8Array;
+              try {
+                bytes = await this.client.download(session, photo);
+              } catch (error) {
+                if (!(error instanceof AuthError && error.status === 404)) throw error;
+                check();
+                await repository.blockPhoto(photo, current, 'serverMissing');
+                check();
+                missingOnServer++;
+                continue;
+              }
               check();
               file = await this.stageFile(photo, bytes);
               check();
@@ -282,16 +294,20 @@ export class RestoreCoordinator {
       check();
       pending = final.pendingPhotos + final.pendingVisits;
       unchecked = final.uncheckedPhotos;
+      const unavailable = missingOnServer
+        ? ` 서버에서 찾지 못한 사진 ${missingOnServer}장은 복원 대기에 남겼습니다.`
+        : '';
       if (final.heldPhotoIds.length)
         return result(
           `사진 ${downloaded}장을 받았습니다. 서버에서 삭제된 방문에 전송 대기 사진 ${final.heldPhotoIds.length}장이 있어 이 기기의 방문과 사진을 보관했습니다.` +
+            unavailable +
             (visitsRemain || photosRemain || unchecked
               ? ' 나머지 복원 작업은 다음 실행에서 이어갑니다.'
               : ''),
         );
       return result(
         pending || visitsRemain || photosRemain || unchecked
-          ? `사진 ${downloaded}개를 받았습니다. 남은 복원 대기 ${pending}건은 보관 중입니다. 보내지 않은 변경이나 겹치는 기록을 확인한 뒤 다시 복원을 눌러 주세요.${visitsRemain || photosRemain ? ' 서버 목록도 다음 실행에서 이어받습니다.' : ''}` +
+          ? `사진 ${downloaded}개를 받았습니다. 남은 복원 대기 ${pending}건은 보관 중입니다.${unavailable} ${missingOnServer ? '나중에 다시 복원을 눌러 주세요.' : '보내지 않은 변경이나 겹치는 기록을 확인한 뒤 다시 복원을 눌러 주세요.'}${visitsRemain || photosRemain ? ' 서버 목록도 다음 실행에서 이어받습니다.' : ''}` +
               (unchecked ? ` 이전에 받은 사진 ${unchecked}개는 다음 실행에서 점검합니다.` : '')
           : `서버의 방문과 이전 다운로드 ${checked}개를 점검하고 사진 ${downloaded}개를 받았습니다.${repaired ? ` 이 중 ${repaired}개는 없거나 손상된 다운로드를 새 사본으로 복구했습니다.` : ''} 기존 파일은 보관했습니다.`,
       );

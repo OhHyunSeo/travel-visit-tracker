@@ -169,15 +169,20 @@ export class RestoreRepository {
         "SELECT count(*) AS count,coalesce(sum(state='blocked'),0) AS blocked FROM restore_photos WHERE owner_id=? AND state IN ('pending','blocked')",
         this.ownerId,
       );
-      const files = await this.db.first<{ unchecked: number; damaged: number; queued: number }>(
+      const files = await this.db.first<{
+        unchecked: number;
+        damaged: number;
+        queued: number;
+        unavailable: number;
+      }>(
         `SELECT count(CASE WHEN f.state='unchecked' THEN 1 END) AS unchecked,
-                count(CASE WHEN f.state IN ('missing','damaged') THEN 1 END) AS damaged,
-                count(CASE WHEN f.state IN ('missing','damaged') AND r.id IS NOT NULL THEN 1 END) AS queued
+                count(CASE WHEN f.state IN ('missing','damaged') AND r.state IS NOT 'deleted' THEN 1 END) AS damaged,
+                count(CASE WHEN f.state IN ('missing','damaged') AND r.state='deleted' THEN 1 END) AS unavailable,
+                count(CASE WHEN f.state IN ('missing','damaged') AND r.state IN ('pending','blocked') THEN 1 END) AS queued
            FROM restore_files f
            JOIN photos p ON p.owner_id=f.owner_id AND p.id=f.photo_id AND p.uri=f.uri
            JOIN visits v ON v.owner_id=p.owner_id AND v.id=p.visit_id
            LEFT JOIN restore_photos r ON r.owner_id=f.owner_id AND r.id=f.photo_id
-                                    AND r.state IN ('pending','blocked')
           WHERE f.owner_id=? AND v.deleted_at IS NULL AND v.source='gps'`,
         this.ownerId,
       );
@@ -190,6 +195,7 @@ export class RestoreRepository {
         ...(v?.count ? await this.photoHolds() : {}),
         uncheckedPhotos: files?.unchecked ?? 0,
         damagedPhotos: files?.damaged ?? 0,
+        unavailablePhotos: files?.unavailable ?? 0,
         queuedRepairs: files?.queued ?? 0,
       };
     });
@@ -264,12 +270,16 @@ export class RestoreRepository {
             immutablePhoto(remotePhoto(JSON.parse(old.payload))) !== immutablePhoto(item))
         )
           throw Error('서버 사진의 내용이 바뀌었습니다. 기존 복원 대기를 보존했습니다.');
+        // A confirmed single-photo recovery can predate the first server list.
+        // Only a matching, exclusively bound copy belongs in this run's file checks.
+        const applied = !old && (await this.hasRecoveredCopy(item));
         await this.db.run(
-          "INSERT INTO restore_photos(owner_id,id,revision,payload,state) VALUES (?,?,?,?,'pending') ON CONFLICT(owner_id,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload",
+          'INSERT INTO restore_photos(owner_id,id,revision,payload,state) VALUES (?,?,?,?,?) ON CONFLICT(owner_id,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload',
           this.ownerId,
           item.id,
           item.revision,
           JSON.stringify(item),
+          applied ? 'applied' : 'pending',
         );
       }
       await this.db.run(
@@ -416,6 +426,18 @@ export class RestoreRepository {
       await this.ensure();
       await this.db.run('UPDATE restore_state SET verify_scan=0 WHERE owner_id=?', this.ownerId);
     });
+  }
+  private async hasRecoveredCopy(photo: RemotePhoto) {
+    const rows = await this.rows('photos', photo.id);
+    const local = rows[0];
+    if (
+      rows.length !== 1 ||
+      typeof local.uri !== 'string' ||
+      String(local.visit_id).toLowerCase() !== photo.visitId ||
+      local.created_at !== photo.createdAt
+    )
+      return false;
+    return (await this.fileBinding(photo, local.uri))?.state === 'valid';
   }
   private async fileBinding(photo: RemotePhoto, uri: string): Promise<FileRow | null> {
     if (!restoredPhotoUri(uri)) return null;
@@ -645,7 +667,11 @@ export class RestoreRepository {
       return result;
     });
   }
-  async blockPhoto(photo: RemotePhoto, current: Current) {
+  async blockPhoto(
+    photo: RemotePhoto,
+    current: Current,
+    problem: 'invalidFile' | 'serverMissing' = 'invalidFile',
+  ) {
     await this.write(current, async () => {
       const value = remotePhoto(photo),
         queued = await this.db.first<Row>(
@@ -655,7 +681,9 @@ export class RestoreRepository {
         );
       if (!matchesPhoto(queued, value) || !queued) return;
       const changed = await this.db.run(
-        "UPDATE restore_photos SET state='blocked',problem='invalidFile' WHERE owner_id=? AND id=? AND payload=? AND state IN ('pending','blocked')",
+        "UPDATE restore_photos SET state=?,problem=? WHERE owner_id=? AND id=? AND payload=? AND state IN ('pending','blocked')",
+        problem === 'serverMissing' ? 'pending' : 'blocked',
+        problem,
         this.ownerId,
         photo.id,
         queued.payload,

@@ -34,6 +34,7 @@ export type RestoreState = {
   unverifiedPhotoIds: readonly string[];
   uncheckedPhotos: number;
   damagedPhotos: number;
+  unavailablePhotos: number;
   queuedRepairs: number;
 };
 export const emptyRestoreState: RestoreState = {
@@ -49,6 +50,7 @@ export const emptyRestoreState: RestoreState = {
   unverifiedPhotoIds: [],
   uncheckedPhotos: 0,
   damagedPhotos: 0,
+  unavailablePhotos: 0,
   queuedRepairs: 0,
 };
 const object = (v: unknown): v is Record<string, unknown> =>
