@@ -1,19 +1,23 @@
-import { useState, type ReactElement } from 'react';
+import { Fragment, useState, type ReactElement } from 'react';
 import {
   FlatList,
   Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { Photo } from '../domain/types';
 import { Button } from './Button';
 import { photoOpenError } from './backupSummary';
 import { colors, styles } from './theme';
+
+// iOS presents the viewer in a separate controller with its own safe area.
+const ViewerInsets = Platform.OS === 'ios' ? SafeAreaProvider : Fragment;
 
 function Thumbnail({
   photo,
@@ -150,69 +154,74 @@ export function RegionPhotos({
           supportedOrientations={['portrait', 'landscape']}
           onRequestClose={close}
         >
-          <SafeAreaView
-            style={styles.screen}
-            accessibilityViewIsModal
-            onAccessibilityEscape={close}
-          >
-            <View
-              style={[gallery.viewer, sideBySide && gallery.landscape]}
-              onLayout={({ nativeEvent: { layout } }) =>
-                setSideBySide(layout.width >= 480 && layout.height < 480)
-              }
+          <ViewerInsets>
+            <SafeAreaView
+              style={styles.screen}
+              accessibilityViewIsModal
+              onAccessibilityEscape={close}
             >
-              {sideBySide && frame}
-              <ScrollView
-                style={sideBySide && gallery.sidebar}
-                contentContainerStyle={gallery.panel}
+              <View
+                style={[gallery.viewer, sideBySide && gallery.landscape]}
+                onLayout={({ nativeEvent: { layout } }) =>
+                  setSideBySide(layout.width >= 480 && layout.height < 480)
+                }
               >
-                <View style={gallery.header}>
-                  <Text
-                    style={[styles.heading, gallery.caption]}
-                    accessibilityLiveRegion="polite"
-                    accessibilityLabel={position(index)}
-                  >
-                    {sideBySide ? '' : regionName + ' · '}
-                    {index + 1} / {photos.length}
-                  </Text>
-                  <Button title="닫기" secondary onPress={close} />
-                </View>
-                {!sideBySide && frame}
-                {photos.length > 1 && (
-                  <View style={gallery.controls}>
-                    <View style={gallery.control}>
-                      <Button
-                        title="이전 사진"
-                        secondary
-                        disabled={index === 0}
-                        onPress={() => select(photos[index - 1].id)}
-                      />
-                    </View>
-                    <View style={gallery.control}>
-                      <Button
-                        title="다음 사진"
-                        secondary
-                        disabled={index === photos.length - 1}
-                        onPress={() => select(photos[index + 1].id)}
-                      />
-                    </View>
+                {sideBySide && frame}
+                <View style={[gallery.column, sideBySide && gallery.sidebar]}>
+                  <View style={gallery.header}>
+                    <Text
+                      style={[styles.heading, gallery.caption]}
+                      accessibilityLiveRegion="polite"
+                      accessibilityLabel={position(index)}
+                    >
+                      {sideBySide ? '' : regionName + ' · '}
+                      {index + 1} / {photos.length}
+                    </Text>
+                    <Button title="닫기" secondary onPress={close} />
                   </View>
-                )}
-                {!heldPhotoIds?.has(selected.id) &&
-                  !unavailablePhotoIds?.has(selected.id) &&
-                  photoAction?.(selected)}
-                {heldPhotoIds?.has(selected.id) && (
-                  <Text style={{ color: colors.amber }}>
-                    방문이 서버에서 삭제돼 이 사진의 전송을 보류했습니다.
-                  </Text>
-                )}
-                <Text style={styles.body}>
-                  {sideBySide ? regionName + ' · ' : ''}
-                  {new Date(selected.createdAt).toLocaleDateString('ko-KR')} 첨부
-                </Text>
-              </ScrollView>
-            </View>
-          </SafeAreaView>
+                  <ScrollView
+                    style={gallery.content}
+                    contentInsetAdjustmentBehavior="never"
+                    contentContainerStyle={gallery.panel}
+                  >
+                    {!sideBySide && frame}
+                    {photos.length > 1 && (
+                      <View style={gallery.controls}>
+                        <View style={gallery.control}>
+                          <Button
+                            title="이전 사진"
+                            secondary
+                            disabled={index === 0}
+                            onPress={() => select(photos[index - 1].id)}
+                          />
+                        </View>
+                        <View style={gallery.control}>
+                          <Button
+                            title="다음 사진"
+                            secondary
+                            disabled={index === photos.length - 1}
+                            onPress={() => select(photos[index + 1].id)}
+                          />
+                        </View>
+                      </View>
+                    )}
+                    {!heldPhotoIds?.has(selected.id) &&
+                      !unavailablePhotoIds?.has(selected.id) &&
+                      photoAction?.(selected)}
+                    {heldPhotoIds?.has(selected.id) && (
+                      <Text style={{ color: colors.amber }}>
+                        방문이 서버에서 삭제돼 이 사진의 전송을 보류했습니다.
+                      </Text>
+                    )}
+                    <Text style={styles.body}>
+                      {sideBySide ? regionName + ' · ' : ''}
+                      {new Date(selected.createdAt).toLocaleDateString('ko-KR')} 첨부
+                    </Text>
+                  </ScrollView>
+                </View>
+              </View>
+            </SafeAreaView>
+          </ViewerInsets>
         </Modal>
       )}
     </>
@@ -238,7 +247,9 @@ const gallery = StyleSheet.create({
   },
   viewer: { flex: 1, padding: 12, gap: 12 },
   landscape: { flexDirection: 'row' },
-  sidebar: { flexGrow: 0, width: '46%' },
+  column: { flex: 1, gap: 12 },
+  sidebar: { flex: 0, width: '46%' },
+  content: { flex: 1 },
   panel: { flexGrow: 1, gap: 12 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   caption: { flex: 1 },
