@@ -199,51 +199,56 @@ describe('explicit recovery of one previously uploaded attachment', () => {
       expect(send).toHaveBeenCalledTimes(2);
     },
   );
-  it('isolates an unreadable upload receipt while applying unrelated visits', async () => {
-    const chosen = await uploaded(false);
-    expect(await coordinator.run(chosen)).toMatchObject({ repaired: 1 });
-    const held = randomUUID();
-    const uri = 'visit-photos/held.png';
-    files.set(uri, bytes);
-    await f.repo.addPhoto({ id: held, visitId: visits[0].id, createdAt: epoch + 450000, uri });
-    const snapshot = await f.repo.snapshot(false);
-    const original = new Map([...files].map(([path, data]) => [path, data.slice()]));
-    const pending = await f.repo.pendingPhotoOperations();
-    const id = chosen.attachment.photo.id;
-    expect(
-      f.db
-        .prepare(
-          'UPDATE photo_backup_metadata SET original_path=NULL WHERE owner_id=? AND photo_id=?',
-        )
-        .run(owner, id).changes,
-    ).toBe(1);
-    photos = [];
-    visits[0] = { ...visits[0], revision: 2, deletedAt: epoch + 600000 };
-    visits.push(visit({ revision: 3 }));
-    send.mockClear();
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await coordinator.run(consent);
-      const after = await f.repo.snapshot(false);
-      expect(after.visits.map((v) => v.id).sort()).toEqual(visits.map((v) => v.id).sort());
-      expect(result.message).toContain('사진의 백업 정보를 확인할 수 없');
-      expect(result).toMatchObject({ checked: 0, downloaded: 0, pending: 1 });
-      expect(after.photos).toEqual(snapshot.photos);
-      expect(files).toEqual(original);
-      expect(await f.repo.pendingPhotoOperations()).toEqual(pending);
-      expect(await f.repo.restoration.state()).toMatchObject({
-        heldPhotoIds: [held],
-        blocked: 1,
-        pendingPhotos: 0,
-        photoCursor: 0,
-      });
-    }
-    expect(send.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
-      '/api/visits',
-      '/api/visit-photos',
-      '/api/visits',
-      '/api/visit-photos',
-    ]);
-  });
+  it.each(['path', 'size'])(
+    'isolates a mismatched upload receipt (%s) while applying unrelated visits',
+    async (field) => {
+      const chosen = await uploaded(false);
+      expect(await coordinator.run(chosen)).toMatchObject({ repaired: 1 });
+      const held = randomUUID();
+      const uri = 'visit-photos/held.png';
+      files.set(uri, bytes);
+      await f.repo.addPhoto({ id: held, visitId: visits[0].id, createdAt: epoch + 450000, uri });
+      const snapshot = await f.repo.snapshot(false);
+      const original = new Map([...files].map(([path, data]) => [path, data.slice()]));
+      const pending = await f.repo.pendingPhotoOperations();
+      const id = chosen.attachment.photo.id;
+      expect(
+        f.db
+          .prepare(
+            field === 'path'
+              ? 'UPDATE photo_backup_metadata SET original_path=NULL WHERE owner_id=? AND photo_id=?'
+              : 'UPDATE photo_backup_metadata SET byte_length=byte_length+1 WHERE owner_id=? AND photo_id=?',
+          )
+          .run(owner, id).changes,
+      ).toBe(1);
+      photos = [];
+      visits[0] = { ...visits[0], revision: 2, deletedAt: epoch + 600000 };
+      visits.push(visit({ revision: 3 }));
+      send.mockClear();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await coordinator.run(consent);
+        const after = await f.repo.snapshot(false);
+        expect(after.visits.map((v) => v.id).sort()).toEqual(visits.map((v) => v.id).sort());
+        expect(result.message).toContain('사진의 백업 정보를 확인할 수 없');
+        expect(result).toMatchObject({ checked: 0, downloaded: 0, pending: 1 });
+        expect(after.photos).toEqual(snapshot.photos);
+        expect(files).toEqual(original);
+        expect(await f.repo.pendingPhotoOperations()).toEqual(pending);
+        expect(await f.repo.restoration.state()).toMatchObject({
+          heldPhotoIds: [held],
+          blocked: 1,
+          pendingPhotos: 0,
+          photoCursor: 0,
+        });
+      }
+      expect(send.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+        '/api/visits',
+        '/api/visit-photos',
+        '/api/visits',
+        '/api/visit-photos',
+      ]);
+    },
+  );
   it.each(['write', 'account'])(
     'rolls back the whole visit batch on %s failure during receipt import',
     async (failure) => {
@@ -479,31 +484,33 @@ describe('manual restoration coordinator', () => {
     expect(result.pending).toBe(1);
     expect(result.message).toContain('서버에서 찾지 못한 사진 1장');
   });
+  async function prepareHeldPhoto() {
+    visits.push(visit({ revision: 2 }));
+    photos = [];
+    await coordinator.run(consent);
+    const local = photo(visits[1]);
+    await f.repo.addPhoto({
+      id: local.id,
+      visitId: local.visitId,
+      createdAt: local.createdAt,
+      uri: 'visit-photos/kept.png',
+    });
+    visits[1] = { ...visits[1], revision: 3, deletedAt: epoch + 600000 };
+    send.mockClear();
+    return local.id;
+  }
+  const originals = () =>
+    send.mock.calls
+      .map(([url]) => new URL(String(url)).pathname)
+      .filter((path) => path.endsWith('/original'));
   it.each([false, true])(
     'counts invalid file responses toward the request cap and continues next time (held %s)',
     async (held) => {
-      if (held) {
-        visits.push(visit({ revision: 2 }));
-        photos = [];
-        await coordinator.run(consent);
-        const local = photo(visits[1]);
-        await f.repo.addPhoto({
-          id: local.id,
-          visitId: local.visitId,
-          createdAt: local.createdAt,
-          uri: 'visit-photos/kept.png',
-        });
-        visits[1] = { ...visits[1], revision: 3, deletedAt: epoch + 600000 };
-        send.mockClear();
-      }
+      if (held) await prepareHeldPhoto();
       photos = Array.from({ length: 21 }, (_, i) => photo(visits[0], { revision: i + 1 }));
       photos.slice(0, 20).forEach((p) => {
         p.sha256 = 'f'.repeat(64);
       });
-      const originals = () =>
-        send.mock.calls
-          .map(([url]) => new URL(String(url)).pathname)
-          .filter((path) => path.endsWith('/original'));
       const paths = photos.map((p) => p.originalPath);
       const first = await coordinator.run(consent);
       expect(first).toMatchObject({ downloaded: 0, pending: held ? 22 : 21 });
@@ -529,7 +536,66 @@ describe('manual restoration coordinator', () => {
       expect(first.message).not.toContain('겹치는 기록');
       expect(first.message.includes('전송 대기 사진 1장')).toBe(held);
       expect(second.message).toContain('사진 19장은 서버 정보와 맞지 않아');
+      expect(second.message).toContain('이전에 서버 정보와 맞지 않았던 사진 1장');
       expect(second.message).not.toContain('이번에 요청하지 않은');
+    },
+  );
+  it.each([false, true])(
+    'reports a previous invalid file skipped by the next request cap (held %s)',
+    async (held) => {
+      const heldPhotoIds = held ? [await prepareHeldPhoto()] : [];
+      const uploads = await f.repo.pendingPhotoOperations();
+      photos = Array.from({ length: 40 }, (_, i) => photo(visits[0], { revision: i + 1 }));
+      const paths = photos.map((p) => p.originalPath);
+      const original = send.getMockImplementation()!;
+      send.mockImplementation(async (...args) =>
+        String(args[0]).endsWith(paths[0]) ? new Response('invalid') : original(...args),
+      );
+      const first = await coordinator.run(consent);
+      expect(originals()).toEqual(paths.slice(0, 20));
+      expect(first).toMatchObject({ downloaded: 19, pending: held ? 22 : 21 });
+      expect(first.message).toContain('사진 1장은 서버 정보와 맞지 않아');
+      expect(first.message).toContain('이번에 요청하지 않은 사진 20장');
+      expect(first.message).not.toContain('이전에 서버 정보와 맞지 않았던');
+      expect(await f.repo.restoration.state()).toMatchObject({
+        photoScan: 20,
+        pendingPhotos: 21,
+        blockedPhotos: 1,
+        invalidPhotoIds: [photos[0].id],
+        heldPhotoIds,
+      });
+
+      send.mockImplementation(original);
+      send.mockClear();
+      const second = await coordinator.run(consent);
+      expect(originals()).toEqual(paths.slice(20));
+      expect(second).toMatchObject({ downloaded: 20, pending: held ? 2 : 1 });
+      expect(await f.repo.restoration.state()).toMatchObject({
+        photoScan: 40,
+        pendingPhotos: 1,
+        blockedPhotos: 1,
+        invalidPhotoIds: [photos[0].id],
+        heldPhotoIds,
+      });
+      send.mockClear();
+      const third = await coordinator.run(consent);
+      expect(originals()).toEqual([paths[0]]);
+      expect(third).toMatchObject({ downloaded: 1, pending: held ? 1 : 0 });
+      expect(await f.repo.restoration.state()).toMatchObject({
+        pendingPhotos: 0,
+        blockedPhotos: 0,
+        invalidPhotoIds: [],
+        heldPhotoIds,
+      });
+      expect(files.size).toBe(40);
+      expect(await f.repo.pendingPhotoOperations()).toEqual(uploads);
+      expect(second.message.includes('전송 대기 사진 1장')).toBe(held);
+      expect(second.message).not.toContain('겹치는 기록');
+      expect(second.message).not.toContain('이번에 요청하지 않은');
+      expect(second.message).toContain('원본 요청 20회 한도');
+      expect(second.message).toContain('이전에 서버 정보와 맞지 않았던 사진 1장');
+      expect(second.message).toContain('‘기록 복원하기’를 다시 눌러');
+      expect(third.message).not.toContain('이전에 서버 정보와 맞지 않았던');
     },
   );
   it.each([false, true])(

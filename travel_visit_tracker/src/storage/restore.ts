@@ -30,6 +30,7 @@ export type RestoreState = {
   pendingVisits: number;
   pendingPhotos: number;
   blockedPhotos: number;
+  invalidPhotoIds: readonly string[];
   blocked: number;
   heldPhotoIds: readonly string[];
   serverDeletedVisitIds: readonly string[];
@@ -50,6 +51,7 @@ export const emptyRestoreState: RestoreState = {
   pendingVisits: 0,
   pendingPhotos: 0,
   blockedPhotos: 0,
+  invalidPhotoIds: [],
   blocked: 0,
   heldPhotoIds: [],
   serverDeletedVisitIds: [],

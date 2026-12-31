@@ -31,6 +31,33 @@ const matchesPhoto = (row: Row | null, photo: RemotePhoto): boolean => {
     return false;
   }
 };
+// Older v5 clients could stop between committing a page of deletions and applying it.
+// Run in the database-open transaction, before any owner reads their queue.
+export async function reconcileInterruptedDeletions(db: SqlConnection) {
+  const rows = await db.all<Pick<Row, 'id' | 'revision' | 'payload'> & { owner: string }>(
+    `SELECT v.owner_id AS owner,v.id,v.revision,v.payload FROM restore_visits v
+      WHERE v.state='pending' AND EXISTS (
+        SELECT 1 FROM restore_photos p
+        WHERE p.owner_id=v.owner_id AND p.state IN ('pending','blocked')
+      )`,
+  );
+  const byOwner = new Map<string, Set<string>>();
+  for (const row of rows) {
+    let visit: RemoteVisit;
+    try {
+      visit = remoteVisit(JSON.parse(row.payload));
+    } catch {
+      continue;
+    }
+    if (visit.id !== row.id || visit.revision !== row.revision || visit.deletedAt === null)
+      continue;
+    const ids = byOwner.get(row.owner) ?? new Set<string>();
+    ids.add(visit.id);
+    byOwner.set(row.owner, ids);
+  }
+  for (const [owner, ids] of byOwner) await retireDeletedVisitDownloads(db, owner, ids);
+}
+
 // Called inside the transaction that deletes a visit, locally or during restore.
 // The parent ID lives in the payload. Read the pending queue in bounded batches
 // without advancing the download cursor or touching files and uploads.
@@ -171,8 +198,16 @@ export class RestoreRepository {
         "SELECT count(*) AS count,coalesce(sum(state='blocked'),0) AS blocked FROM restore_visits WHERE owner_id=? AND state!='applied'",
         this.ownerId,
       );
-      const p = await this.db.first<{ count: number; blocked: number; missing: number }>(
-        "SELECT count(*) AS count,coalesce(sum(state='blocked'),0) AS blocked,count(CASE WHEN problem='serverMissing' THEN 1 END) AS missing FROM restore_photos WHERE owner_id=? AND state IN ('pending','blocked')",
+      const p = await this.db.first<{
+        count: number;
+        blocked: number;
+        missing: number;
+        invalid: string | null;
+      }>(
+        `SELECT count(*) AS count,coalesce(sum(state='blocked'),0) AS blocked,
+                count(CASE WHEN problem='serverMissing' THEN 1 END) AS missing,
+                group_concat(CASE WHEN state='blocked' AND problem='invalidFile' THEN id END) AS invalid
+           FROM restore_photos WHERE owner_id=? AND state IN ('pending','blocked')`,
         this.ownerId,
       );
       const files = await this.db.first<{
@@ -199,6 +234,7 @@ export class RestoreRepository {
         pendingVisits: v?.count ?? 0,
         pendingPhotos: p?.count ?? 0,
         blockedPhotos: p?.blocked ?? 0,
+        invalidPhotoIds: p?.invalid?.split(',') ?? [],
         blocked: (v?.blocked ?? 0) + (p?.blocked ?? 0),
         ...(v?.count ? await this.photoHolds() : {}),
         uncheckedPhotos: files?.unchecked ?? 0,
@@ -336,7 +372,10 @@ export class RestoreRepository {
         unverifiedCopy = true;
         continue;
       }
-      if (!(await this.hasRecoveredCopy(photo))) continue;
+      if (!(await this.hasRecoveredCopy(photo))) {
+        unverifiedCopy = true;
+        continue;
+      }
       await this.db.run(
         "INSERT INTO restore_photos(owner_id,id,revision,payload,state) VALUES (?,?,?,?,'applied')",
         this.ownerId,

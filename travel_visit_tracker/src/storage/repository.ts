@@ -1,6 +1,10 @@
 import { UserFacingError } from '../domain/userFacingError';
 import { migrateSchema } from './migrations';
-import { RestoreRepository, retireDeletedVisitDownloads } from './restoreRepository';
+import {
+  RestoreRepository,
+  reconcileInterruptedDeletions,
+  retireDeletedVisitDownloads,
+} from './restoreRepository';
 import { dwellPolicy } from '../domain/dwell';
 import { readSnapshotManifest, type PhotoSnapshotManifest } from '../services/photoSnapshot';
 import type {
@@ -750,6 +754,7 @@ export class Repository {
       await this.db.exec('PRAGMA foreign_keys = ON;');
       await this.inTransaction(async () => {
         await migrateSchema(this.db);
+        await reconcileInterruptedDeletions(this.db);
         await this.refreshBoundaryIndex(pack, regions);
       });
     });

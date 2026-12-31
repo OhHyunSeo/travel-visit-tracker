@@ -190,6 +190,7 @@ export class RestoreCoordinator {
       let attempts = 0;
       let invalid = 0;
       let unchecked = 0;
+      const seen = new Set<string>();
       if (!visitsRemain) {
         for (let page = 0; page < 10; page++) {
           const data = await this.client.photos(session, state.photoCursor);
@@ -228,7 +229,6 @@ export class RestoreCoordinator {
             if (repeated) break;
           }
         }
-        const seen = new Set<string>();
         let wrapped = state.photoScan === 0,
           scanned = 0;
         scan: while (scanned < 1000 && attempts < requestLimit) {
@@ -309,13 +309,19 @@ export class RestoreCoordinator {
           messages.push(`사진 ${invalid}장은 서버 정보와 맞지 않아 저장하지 않았습니다.`);
         if (missingOnServer)
           messages.push(`서버에서 찾지 못한 사진 ${missingOnServer}장은 복원 대기에 남겼습니다.`);
-        // Previous failures may still be queued even if this run never reached them.
-        const deferred = pendingPhotos - blockedPhotos - missingOnServer;
-        if (attempts === requestLimit && deferred > 0)
+        // A failed request can leave the queue during this run if its visit is deleted.
+        const previousInvalid = final.invalidPhotoIds.filter((id) => !seen.has(id)).length;
+        if (previousInvalid)
           messages.push(
-            `원본 요청 ${requestLimit}회 한도에 도달했습니다. 이번에 요청하지 않은 사진 ${deferred}장은 ‘기록 복원하기’를 다시 눌러 이어받으세요.`,
+            `이전에 서버 정보와 맞지 않았던 사진 ${previousInvalid}장은 이번에 다시 요청하지 못했습니다.`,
           );
-        else if (invalid || missingOnServer)
+        const deferred = pendingPhotos - blockedPhotos - missingOnServer;
+        if (attempts === requestLimit && (deferred > 0 || previousInvalid)) {
+          const remaining = deferred > 0 ? `이번에 요청하지 않은 사진 ${deferred}장은 ` : '';
+          messages.push(
+            `원본 요청 ${requestLimit}회 한도에 도달했습니다. ${remaining}‘기록 복원하기’를 다시 눌러 이어받으세요.`,
+          );
+        } else if (invalid || previousInvalid || missingOnServer)
           messages.push('나중에 ‘기록 복원하기’를 다시 눌러 주세요.');
         else if (pending && !heldPhotoIds.length)
           messages.push('보내지 않은 변경이나 겹치는 기록을 확인한 뒤 다시 복원을 눌러 주세요.');

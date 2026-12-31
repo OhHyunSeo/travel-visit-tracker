@@ -29,6 +29,49 @@ async function queue(v = visit(), p = photo(v)) {
 }
 const uri = () => `visit-photos/restored-${randomUUID()}.png`;
 describe('restoration data preservation and queues', () => {
+  it('reconciles interrupted v5 visit deletions only for validated rows of the same owner', async () => {
+    const { v, p } = await queue();
+    // The old client committed a pending tombstone and cursor without retiring the download.
+    const deleted = { ...v, revision: 102, deletedAt: epoch + 600000 };
+    f.db
+      .prepare("UPDATE restore_visits SET payload=?,revision=102,state='pending' WHERE owner_id=?")
+      .run(JSON.stringify(deleted), owner);
+    f.db.prepare('UPDATE restore_state SET visit_cursor=102 WHERE owner_id=?').run(owner);
+    const copy = f.db.prepare(
+      'INSERT INTO restore_photos SELECT ?,id,revision,payload,state,problem FROM restore_photos WHERE owner_id=?',
+    );
+    for (const other of ['other', 'bad-payload', 'bad-id', 'bad-revision']) {
+      copy.run(other, owner);
+      const payload = other === 'bad-id' ? { ...deleted, id: randomUUID() } : deleted;
+      f.db
+        .prepare("INSERT INTO restore_visits VALUES (?,?,?,?,'pending',NULL)")
+        .run(
+          other,
+          v.id,
+          other === 'bad-revision' ? 101 : 102,
+          other === 'bad-payload'
+            ? '{'
+            : JSON.stringify(other === 'other' ? { ...v, revision: 102 } : payload),
+        );
+    }
+    const rows = () =>
+      f.db.prepare('SELECT * FROM restore_photos WHERE owner_id!=? ORDER BY owner_id').all(owner);
+    const others = rows();
+    const reopened = new Repository(f.connection);
+    for (let i = 0; i < 2; i++) {
+      await reopened.initialize(pack, regions);
+      expect(await f.repo.restoration.state()).toMatchObject({
+        visitCursor: 102,
+        pendingVisits: 1,
+        pendingPhotos: 0,
+        photoCursor: 1,
+      });
+      expect(
+        f.db.prepare('SELECT state FROM restore_photos WHERE owner_id=? AND id=?').get(owner, p.id),
+      ).toEqual({ state: 'deleted' });
+      expect(rows()).toEqual(others);
+    }
+  });
   it('drops only a confirmed local deletion’s pending downloads, retaining its outgoing deletion', async () => {
     const { v, p } = await queue();
     const restore = f.repo.restoration;
