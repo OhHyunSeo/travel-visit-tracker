@@ -117,22 +117,25 @@ export class RestoreRepository {
   // saved before an interruption, and older builds used localChanges for any conflict.
   private async photoHolds() {
     const rows = await this.db.all<{
-      photoId: string;
+      photoId: string | null;
+      visitId: string;
       id: string;
       payload: string;
       revision: number;
     }>(
-      `SELECT DISTINCT p.id AS photoId,r.id,r.payload,r.revision
-       FROM outbox o
-       JOIN photos p ON p.owner_id=o.owner_id AND p.id=o.entity_id
-       JOIN visits v ON v.owner_id=p.owner_id AND v.id=p.visit_id
+      `SELECT DISTINCT o.entity_id AS photoId,v.id AS visitId,r.id,r.payload,r.revision
+       FROM visits v
        JOIN restore_visits r ON r.owner_id=v.owner_id AND r.id=lower(v.id)
-       WHERE o.owner_id=? AND o.entity_type='photo' AND o.operation='upsert'
+       LEFT JOIN photos p ON p.owner_id=v.owner_id AND p.visit_id=v.id
+       LEFT JOIN outbox o ON o.owner_id=p.owner_id AND o.entity_id=p.id
+         AND o.entity_type='photo' AND o.operation='upsert'
+       WHERE v.owner_id=?
          AND v.source='gps' AND v.deleted_at IS NULL AND r.state!='applied'
-       ORDER BY p.id`,
+       ORDER BY photoId,visitId`,
       this.ownerId,
     );
     const heldPhotoIds: string[] = [];
+    const serverDeletedVisitIds = new Set<string>();
     const unverifiedPhotoIds: string[] = [];
     for (const row of rows) {
       // An unreadable restore row must neither prevent startup nor authorize an upload.
@@ -140,14 +143,17 @@ export class RestoreRepository {
       try {
         visit = remoteVisit(JSON.parse(row.payload));
       } catch {
-        unverifiedPhotoIds.push(row.photoId);
+        if (row.photoId) unverifiedPhotoIds.push(row.photoId);
         continue;
       }
-      if (visit.id !== row.id || visit.revision !== row.revision)
-        unverifiedPhotoIds.push(row.photoId);
-      else if (visit.deletedAt !== null) heldPhotoIds.push(row.photoId);
+      if (visit.id !== row.id || visit.revision !== row.revision) {
+        if (row.photoId) unverifiedPhotoIds.push(row.photoId);
+      } else if (visit.deletedAt !== null) {
+        serverDeletedVisitIds.add(row.visitId);
+        if (row.photoId) heldPhotoIds.push(row.photoId);
+      }
     }
-    return { heldPhotoIds, unverifiedPhotoIds };
+    return { heldPhotoIds, unverifiedPhotoIds, serverDeletedVisitIds: [...serverDeletedVisitIds] };
   }
   async state(): Promise<RestoreState> {
     return this.read(async () => {
@@ -165,19 +171,19 @@ export class RestoreRepository {
         "SELECT count(*) AS count,coalesce(sum(state='blocked'),0) AS blocked FROM restore_visits WHERE owner_id=? AND state!='applied'",
         this.ownerId,
       );
-      const p = await this.db.first<{ count: number; blocked: number }>(
-        "SELECT count(*) AS count,coalesce(sum(state='blocked'),0) AS blocked FROM restore_photos WHERE owner_id=? AND state IN ('pending','blocked')",
+      const p = await this.db.first<{ count: number; blocked: number; missing: number }>(
+        "SELECT count(*) AS count,coalesce(sum(state='blocked'),0) AS blocked,count(CASE WHEN problem='serverMissing' THEN 1 END) AS missing FROM restore_photos WHERE owner_id=? AND state IN ('pending','blocked')",
         this.ownerId,
       );
       const files = await this.db.first<{
         unchecked: number;
         damaged: number;
         queued: number;
-        unavailable: number;
+        unavailable: string | null;
       }>(
         `SELECT count(CASE WHEN f.state='unchecked' THEN 1 END) AS unchecked,
                 count(CASE WHEN f.state IN ('missing','damaged') AND r.state IS NOT 'deleted' THEN 1 END) AS damaged,
-                count(CASE WHEN f.state IN ('missing','damaged') AND r.state='deleted' THEN 1 END) AS unavailable,
+                group_concat(CASE WHEN f.state IN ('missing','damaged') AND r.state='deleted' THEN p.id END) AS unavailable,
                 count(CASE WHEN f.state IN ('missing','damaged') AND r.state IN ('pending','blocked') THEN 1 END) AS queued
            FROM restore_files f
            JOIN photos p ON p.owner_id=f.owner_id AND p.id=f.photo_id AND p.uri=f.uri
@@ -186,16 +192,20 @@ export class RestoreRepository {
           WHERE f.owner_id=? AND v.deleted_at IS NULL AND v.source='gps'`,
         this.ownerId,
       );
+      const unavailablePhotoIds = files?.unavailable?.split(',') ?? [];
       return {
         ...emptyRestoreState,
         ...s,
         pendingVisits: v?.count ?? 0,
         pendingPhotos: p?.count ?? 0,
+        blockedPhotos: p?.blocked ?? 0,
         blocked: (v?.blocked ?? 0) + (p?.blocked ?? 0),
         ...(v?.count ? await this.photoHolds() : {}),
         uncheckedPhotos: files?.unchecked ?? 0,
         damagedPhotos: files?.damaged ?? 0,
-        unavailablePhotos: files?.unavailable ?? 0,
+        unavailablePhotos: unavailablePhotoIds.length,
+        unavailablePhotoIds,
+        missingOnServer: p?.missing ?? 0,
         queuedRepairs: files?.queued ?? 0,
       };
     });
@@ -239,6 +249,9 @@ export class RestoreRepository {
           JSON.stringify(item),
         );
       }
+      // The next page may fail before applyVisits runs. Commit the queue change with the cursor.
+      const deleted = new Set(valid.items.filter((v) => v.deletedAt !== null).map((v) => v.id));
+      if (deleted.size) await retireDeletedVisitDownloads(this.db, this.ownerId, deleted);
       await this.db.run(
         'UPDATE restore_state SET visit_cursor=? WHERE owner_id=?',
         valid.cursor,
@@ -298,6 +311,42 @@ export class RestoreRepository {
       visitId,
     ));
   }
+  // A remote deletion hides this visit's photos from the server list. Recover
+  // the check entry from the confirmed upload without advancing the list cursor.
+  private async includeUnlistedCopies(visitId: string) {
+    const rows = await this.db.all<RemotePhoto>(
+      `SELECT p.id,p.visit_id AS visitId,p.created_at AS createdAt,m.revision,m.sha256,
+              m.byte_length AS byteLength,m.mime_type AS mimeType,
+              m.original_path AS originalPath,m.thumbnail_path AS thumbnailPath
+         FROM photos p JOIN photo_backup_metadata m ON m.owner_id=p.owner_id AND m.photo_id=p.id
+         JOIN restore_files f ON f.owner_id=p.owner_id AND f.photo_id=p.id AND f.uri=p.uri
+        WHERE p.owner_id=? AND p.visit_id=? AND m.uploaded_at IS NOT NULL AND m.operation_id=p.id
+          AND f.state='valid' AND NOT EXISTS
+          (SELECT 1 FROM restore_photos r WHERE r.owner_id=p.owner_id AND r.id=p.id)`,
+      this.ownerId,
+      visitId,
+    );
+    let unverifiedCopy = false;
+    for (const row of rows) {
+      let photo: RemotePhoto;
+      try {
+        photo = remotePhoto(row);
+      } catch {
+        // Only isolate malformed receipt fields. Database and ownership errors must roll back.
+        unverifiedCopy = true;
+        continue;
+      }
+      if (!(await this.hasRecoveredCopy(photo))) continue;
+      await this.db.run(
+        "INSERT INTO restore_photos(owner_id,id,revision,payload,state) VALUES (?,?,?,?,'applied')",
+        this.ownerId,
+        photo.id,
+        photo.revision,
+        JSON.stringify(photo),
+      );
+    }
+    return unverifiedCopy;
+  }
   async applyVisits(current: Current, limit = 100) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
       throw Error('복원 처리 범위를 확인해 주세요.');
@@ -314,6 +363,7 @@ export class RestoreRepository {
         limit,
       );
       let applied = 0;
+      let unverifiedCopy = false;
       const deletedVisits = new Set<string>();
       for (const row of rows) {
         const v = remoteVisit(JSON.parse(row.payload)),
@@ -321,8 +371,13 @@ export class RestoreRepository {
           local = locals[0];
         let problem: string | null = null;
         if (locals.length > 1 || (local && local.source !== 'gps')) problem = 'conflict';
-        else if (await this.localChanges(v.id)) problem = 'localChanges';
-        else if (v.deletedAt !== null) {
+        else if (await this.localChanges(v.id)) {
+          problem = 'localChanges';
+          if (v.deletedAt !== null) {
+            deletedVisits.add(v.id);
+            if (await this.includeUnlistedCopies(v.id)) unverifiedCopy = true;
+          }
+        } else if (v.deletedAt !== null) {
           deletedVisits.add(v.id);
           if (local && local.deleted_at === null)
             await this.db.run(
@@ -365,7 +420,7 @@ export class RestoreRepository {
       }
       if (deletedVisits.size)
         await retireDeletedVisitDownloads(this.db, this.ownerId, deletedVisits);
-      return { seen: rows.length, applied, lastRevision: rows.at(-1)?.revision ?? 0 };
+      return { seen: rows.length, applied, lastRevision: rows.at(-1)?.revision ?? 0, unverifiedCopy };
     });
   }
   async rewindVisits(current: Current) {
@@ -500,6 +555,15 @@ export class RestoreRepository {
         candidate.uri,
       );
       if (condition !== 'valid') {
+        const parent = await this.db.first<Row>(
+          'SELECT * FROM restore_visits WHERE owner_id=? AND id=?',
+          this.ownerId,
+          photo.visitId,
+        );
+        if (parent && remoteVisit(JSON.parse(parent.payload)).deletedAt !== null) {
+          await this.status('photos', photo.id, 'deleted', null);
+          return true;
+        }
         await this.status('photos', photo.id, 'pending', 'repair');
         await this.db.run(
           'UPDATE restore_state SET photo_scan=min(photo_scan,?) WHERE owner_id=?',

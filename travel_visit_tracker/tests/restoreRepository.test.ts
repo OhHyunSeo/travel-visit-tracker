@@ -66,34 +66,36 @@ describe('restoration data preservation and queues', () => {
       createdAt: epoch + 450000,
     });
     const upload = await f.repo.pendingPhotoOperations();
-    await restore.saveVisits(
-      3,
-      page(
-        [deleted, held].map((v, i) => ({
-          ...v,
-          revision: i + 4,
-          deletedAt: epoch + 500000,
-        })),
-      ),
-      current,
+    const deletionPage = page(
+      [deleted, held].map((v, i) => ({
+        ...v,
+        revision: i + 4,
+        deletedAt: epoch + 500000,
+      })),
     );
     const before = await restore.state();
     f.db.exec(`CREATE TRIGGER fail_retire BEFORE UPDATE ON restore_photos
       WHEN NEW.state='deleted' BEGIN SELECT RAISE(ABORT, 'retire failed'); END`);
-    await expect(restore.applyVisits(current)).rejects.toThrow(/retire failed/);
+    await expect(restore.saveVisits(3, deletionPage, current)).rejects.toThrow(/retire failed/);
     expect(await restore.state()).toEqual(before);
     expect((await f.repo.snapshot(false)).visits).toHaveLength(3);
     f.db.exec('DROP TRIGGER fail_retire');
+    await restore.saveVisits(3, deletionPage, current);
+    expect(await restore.state()).toMatchObject({
+      visitCursor: 5,
+      pendingPhotos: 1,
+      heldPhotoIds: [upload[0].entityId],
+    });
     await restore.applyVisits(current);
     expect(await restore.state()).toMatchObject({
-      pendingPhotos: 2,
+      pendingPhotos: 1,
       pendingVisits: 1,
       blocked: 1,
       photoScan: before.photoScan,
       photoCursor: 103,
       heldPhotoIds: [upload[0].entityId],
     });
-    expect(await restore.nextPhotos()).toEqual([healthy, waiting]);
+    expect(await restore.nextPhotos()).toEqual([healthy]);
     expect(await f.repo.pendingPhotoOperations()).toEqual(upload);
     expect(
       f.db
@@ -101,7 +103,7 @@ describe('restoration data preservation and queues', () => {
           "SELECT count(*) AS n FROM restore_photos WHERE state='deleted' AND problem IS NULL",
         )
         .get(),
-    ).toEqual({ n: 101 });
+    ).toEqual({ n: 102 });
   });
   it('leaves another account with the same IDs and unverifiable pending rows alone', async () => {
     const { v, p } = await queue();
@@ -369,7 +371,14 @@ describe('restoration data preservation and queues', () => {
       ]),
       current,
     );
-    expect(await f.repo.restoration.photoDisposition(p, current)).toMatchObject({
+    // Saving the deletion has already retired p. Any earlier candidate is now stale.
+    expect(f.db.prepare('SELECT state FROM restore_photos WHERE id=?').get(p.id)).toEqual({
+      state: 'deleted',
+    });
+    expect(await f.repo.restoration.photoDisposition(p, current)).toMatchObject({ kind: 'stale' });
+    const late = photo(v, { revision: 2 });
+    await f.repo.restoration.savePhotos(1, page([late]), current);
+    expect(await f.repo.restoration.photoDisposition(late, current)).toMatchObject({
       kind: 'deleted',
     });
     expect(await f.repo.restoration.nextPhotos()).toEqual([]);

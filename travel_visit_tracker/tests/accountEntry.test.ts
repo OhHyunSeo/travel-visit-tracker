@@ -3,6 +3,7 @@ import { createElement, type ReactElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AccountScreen from '../app/account';
 import { sessionOwner, type Session } from '../src/services/authClient';
+import { emptyRestoreState } from '../src/storage/restore';
 
 const { renderToStaticMarkup } = createRequire(import.meta.url)('react-dom/server') as {
   renderToStaticMarkup(element: ReactElement): string;
@@ -17,7 +18,7 @@ const app = {
   backupOwnerId: sessionOwner(session),
   backup: { pendingVisits: 0, pendingPhotos: 0, lastSuccessAt: null },
   photoBackup: { pendingPhotos: 0, backedUpPhotos: 0 },
-  restore: { heldPhotoIds: [], unverifiedPhotoIds: [], pendingVisits: 0, pendingPhotos: 0 },
+  restore: emptyRestoreState,
   restoreRecords: vi.fn(),
 };
 const route = { intent: 'restore', canGoBack: vi.fn(), back: vi.fn(), replace: vi.fn() };
@@ -61,6 +62,8 @@ beforeEach(() => {
   route.canGoBack.mockReturnValue(true);
   route.intent = 'restore';
   app.backupOwnerId = sessionOwner(session);
+  app.restore = emptyRestoreState;
+  app.photoBackup = { pendingPhotos: 0, backedUpPhotos: 0 };
   auth.session = session;
 });
 afterEach(() => {
@@ -70,6 +73,22 @@ afterEach(() => {
 function render() {
   return renderToStaticMarkup(createElement(AccountScreen));
 }
+
+it('separates past upload receipts from availability on a deleted visit', () => {
+  app.restore = {
+    ...emptyRestoreState,
+    heldPhotoIds: ['held'],
+    serverDeletedVisitIds: ['deleted'],
+    pendingVisits: 1,
+  };
+  app.photoBackup = { pendingPhotos: 1, backedUpPhotos: 2 };
+  const text = render();
+  expect(text).toContain('전송 대기 1건 · 이전 서버 저장 확인 2개');
+  expect(text).toContain('방문이 서버에서 삭제되면 다시 받을 수 없습니다');
+  expect(text).toContain('전송 대기 중 1장');
+  app.backupOwnerId = 'guest';
+  expect(render()).not.toContain('이전 서버 저장 확인');
+});
 
 it('places restore first from records and waits for explicit confirmation', () => {
   const text = render();

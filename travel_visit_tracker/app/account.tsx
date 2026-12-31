@@ -429,14 +429,19 @@ export default function AccountScreen() {
             <Text style={styles.body}>{auth.session.apiUrl}</Text>
             <Text style={styles.body}>
               앱에 보관된 JPEG·PNG 첨부본을 확인 후 전송합니다. 자동 방문 백업에는 사진이 포함되지
-              않습니다. 서버에 보낸 기록은 ‘기록 복원’에서 받을 수 있습니다.
+              않습니다. 서버에 남아 있는 기록은 ‘기록 복원’에서 받을 수 있습니다.
             </Text>
             {backupVisible ? (
               <>
                 <Text style={styles.body}>
-                  전송 대기 {app.photoBackup.pendingPhotos}건 · 서버 저장 확인{' '}
+                  전송 대기 {app.photoBackup.pendingPhotos}건 · 이전 서버 저장 확인{' '}
                   {app.photoBackup.backedUpPhotos}개
                 </Text>
+                {app.restore.serverDeletedVisitIds.length > 0 && (
+                  <Text style={{ color: colors.amber }}>
+                    이전에 서버에 저장한 사진도 방문이 서버에서 삭제되면 다시 받을 수 없습니다.
+                  </Text>
+                )}
                 {app.restore.unverifiedPhotoIds.length > 0 && (
                   <Text style={{ color: colors.amber }}>
                     방문 상태를 확인할 수 없어 사진 {app.restore.unverifiedPhotoIds.length}장의

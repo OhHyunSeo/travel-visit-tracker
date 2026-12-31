@@ -74,6 +74,7 @@ export class RestoreCoordinator {
       repaired = 0,
       checked = 0,
       pending = 0,
+      unverifiedCopy = false,
       cleanupFailed = false;
     let repository: RestoreRepository | undefined;
     const stopObserving = this.observeInterruption(() => {
@@ -101,7 +102,11 @@ export class RestoreCoordinator {
       pending,
       paused,
       message:
-        message + (cleanupFailed ? ' 이번 다운로드의 임시 파일 정리는 다시 확인해야 합니다.' : ''),
+        message +
+        (unverifiedCopy && !paused
+          ? ' 일부 사진의 백업 정보를 확인할 수 없어 해당 사본은 변경하지 않았습니다.'
+          : '') +
+        (cleanupFailed ? ' 이번 다운로드의 임시 파일 정리는 다시 확인해야 합니다.' : ''),
     });
     try {
       check();
@@ -172,6 +177,7 @@ export class RestoreCoordinator {
       for (let batch = 0; batch < 10; batch++) {
         const applied = await repository.applyVisits(current);
         check();
+        if (applied.unverifiedCopy) unverifiedCopy = true;
         if (!applied.seen) {
           if (rewound || initialVisitScan === 0) break;
           await repository.rewindVisits(current);
@@ -180,7 +186,9 @@ export class RestoreCoordinator {
       }
       // Drain deletions before discovering/downloading photos, including after a restart.
       let photosRemain = false;
-      let missingOnServer = 0;
+      const requestLimit = 20;
+      let attempts = 0;
+      let invalid = 0;
       let unchecked = 0;
       if (!visitsRemain) {
         for (let page = 0; page < 10; page++) {
@@ -223,7 +231,7 @@ export class RestoreCoordinator {
         const seen = new Set<string>();
         let wrapped = state.photoScan === 0,
           scanned = 0;
-        scan: while (scanned < 1000 && downloaded + missingOnServer < 20) {
+        scan: while (scanned < 1000 && attempts < requestLimit) {
           const photos = await repository.nextPhotos();
           check();
           if (!photos.length) {
@@ -233,8 +241,7 @@ export class RestoreCoordinator {
             continue;
           }
           for (const photo of photos) {
-            if (seen.has(photo.id) || scanned >= 1000 || downloaded + missingOnServer >= 20)
-              break scan;
+            if (seen.has(photo.id) || scanned >= 1000 || attempts >= requestLimit) break scan;
             seen.add(photo.id);
             scanned++;
             const disposition = await repository.photoDisposition(photo, current);
@@ -243,6 +250,7 @@ export class RestoreCoordinator {
             let file: RestoredFile | undefined,
               keep = false;
             try {
+              attempts++;
               let bytes: Uint8Array;
               try {
                 bytes = await this.client.download(session, photo);
@@ -251,7 +259,6 @@ export class RestoreCoordinator {
                 check();
                 await repository.blockPhoto(photo, current, 'serverMissing');
                 check();
-                missingOnServer++;
                 continue;
               }
               check();
@@ -275,6 +282,7 @@ export class RestoreCoordinator {
               check();
               if (error instanceof RestoreFileError && error.reason === 'invalid') {
                 await repository.blockPhoto(photo, current);
+                invalid++;
                 continue;
               }
               throw error;
@@ -294,22 +302,34 @@ export class RestoreCoordinator {
       check();
       pending = final.pendingPhotos + final.pendingVisits;
       unchecked = final.uncheckedPhotos;
-      const unavailable = missingOnServer
-        ? ` 서버에서 찾지 못한 사진 ${missingOnServer}장은 복원 대기에 남겼습니다.`
-        : '';
-      if (final.heldPhotoIds.length)
-        return result(
-          `사진 ${downloaded}장을 받았습니다. 서버에서 삭제된 방문에 전송 대기 사진 ${final.heldPhotoIds.length}장이 있어 이 기기의 방문과 사진을 보관했습니다.` +
-            unavailable +
-            (visitsRemain || photosRemain || unchecked
-              ? ' 나머지 복원 작업은 다음 실행에서 이어갑니다.'
-              : ''),
-        );
+      const { heldPhotoIds, missingOnServer, pendingPhotos, blockedPhotos } = final;
+      if (pending || visitsRemain || photosRemain || unchecked || invalid) {
+        const messages = [`사진 ${downloaded}장을 저장했습니다.`];
+        if (invalid)
+          messages.push(`사진 ${invalid}장은 서버 정보와 맞지 않아 저장하지 않았습니다.`);
+        if (missingOnServer)
+          messages.push(`서버에서 찾지 못한 사진 ${missingOnServer}장은 복원 대기에 남겼습니다.`);
+        // Previous failures may still be queued even if this run never reached them.
+        const deferred = pendingPhotos - blockedPhotos - missingOnServer;
+        if (attempts === requestLimit && deferred > 0)
+          messages.push(
+            `원본 요청 ${requestLimit}회 한도에 도달했습니다. 이번에 요청하지 않은 사진 ${deferred}장은 ‘기록 복원하기’를 다시 눌러 이어받으세요.`,
+          );
+        else if (invalid || missingOnServer)
+          messages.push('나중에 ‘기록 복원하기’를 다시 눌러 주세요.');
+        else if (pending && !heldPhotoIds.length)
+          messages.push('보내지 않은 변경이나 겹치는 기록을 확인한 뒤 다시 복원을 눌러 주세요.');
+        if (heldPhotoIds.length)
+          messages.push(
+            `서버에서 삭제된 방문에 전송 대기 사진 ${heldPhotoIds.length}장이 있어 이 기기의 방문과 사진을 보관했습니다.`,
+          );
+        else if (pending) messages.push(`남은 복원 대기 ${pending}건은 보관 중입니다.`);
+        if (visitsRemain || photosRemain) messages.push('서버 목록도 다음 실행에서 이어받습니다.');
+        if (unchecked) messages.push(`이전에 받은 사진 ${unchecked}개는 다음 실행에서 점검합니다.`);
+        return result(messages.join(' '));
+      }
       return result(
-        pending || visitsRemain || photosRemain || unchecked
-          ? `사진 ${downloaded}개를 받았습니다. 남은 복원 대기 ${pending}건은 보관 중입니다.${unavailable} ${missingOnServer ? '나중에 다시 복원을 눌러 주세요.' : '보내지 않은 변경이나 겹치는 기록을 확인한 뒤 다시 복원을 눌러 주세요.'}${visitsRemain || photosRemain ? ' 서버 목록도 다음 실행에서 이어받습니다.' : ''}` +
-              (unchecked ? ` 이전에 받은 사진 ${unchecked}개는 다음 실행에서 점검합니다.` : '')
-          : `서버의 방문과 이전 다운로드 ${checked}개를 점검하고 사진 ${downloaded}개를 받았습니다.${repaired ? ` 이 중 ${repaired}개는 없거나 손상된 다운로드를 새 사본으로 복구했습니다.` : ''} 기존 파일은 보관했습니다.`,
+        `서버의 방문과 이전 다운로드 ${checked}개를 점검하고 사진 ${downloaded}개를 받았습니다.${repaired ? ` 이 중 ${repaired}개는 없거나 손상된 다운로드를 새 사본으로 복구했습니다.` : ''} 기존 파일은 보관했습니다.`,
       );
     } catch (error) {
       if (repository) {

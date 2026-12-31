@@ -29,12 +29,16 @@ export type RestoreState = {
   verifyScan: number;
   pendingVisits: number;
   pendingPhotos: number;
+  blockedPhotos: number;
   blocked: number;
   heldPhotoIds: readonly string[];
+  serverDeletedVisitIds: readonly string[];
   unverifiedPhotoIds: readonly string[];
   uncheckedPhotos: number;
   damagedPhotos: number;
   unavailablePhotos: number;
+  unavailablePhotoIds: readonly string[];
+  missingOnServer: number;
   queuedRepairs: number;
 };
 export const emptyRestoreState: RestoreState = {
@@ -45,12 +49,16 @@ export const emptyRestoreState: RestoreState = {
   verifyScan: 0,
   pendingVisits: 0,
   pendingPhotos: 0,
+  blockedPhotos: 0,
   blocked: 0,
   heldPhotoIds: [],
+  serverDeletedVisitIds: [],
   unverifiedPhotoIds: [],
   uncheckedPhotos: 0,
   damagedPhotos: 0,
   unavailablePhotos: 0,
+  unavailablePhotoIds: [],
+  missingOnServer: 0,
   queuedRepairs: 0,
 };
 const object = (v: unknown): v is Record<string, unknown> =>

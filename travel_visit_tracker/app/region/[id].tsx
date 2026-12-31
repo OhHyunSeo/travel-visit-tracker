@@ -91,10 +91,14 @@ export default function RegionScreen() {
   const visits = history?.visits ?? [];
   const photos = history?.photos ?? [];
   const held = new Set(app.restore.heldPhotoIds);
+  const deletedVisits = new Set(app.restore.serverDeletedVisitIds);
+  // A copy can stop opening between file checks. This does not mark the file as missing.
+  const unavailable = new Set(app.restore.unavailablePhotoIds);
   const heldByVisit = new Map<string, number>();
   for (const photo of photos) {
     if (held.has(photo.id))
       heldByVisit.set(photo.visitId, (heldByVisit.get(photo.visitId) ?? 0) + 1);
+    else if (deletedVisits.has(photo.visitId)) unavailable.add(photo.id);
   }
   const confirmDelete = (visit: (typeof visits)[number]) => {
     const photoIds = photos.filter((photo) => photo.visitId === visit.id).map((photo) => photo.id);
@@ -104,9 +108,13 @@ export default function RegionScreen() {
       : '방문 기록을';
     const message = [
       `${date}의 ${target} 여행색칠에서 삭제할까요?`,
-      photoIds.length > 0 && photoDeletionWarning(heldByVisit.get(visit.id)),
+      photoIds.length > 0 &&
+        photoDeletionWarning(
+          heldByVisit.get(visit.id),
+          deletedVisits.has(visit.id) ? photoIds.length : 0,
+        ),
       visit.source === 'gps' &&
-        !heldByVisit.has(visit.id) &&
+        !deletedVisits.has(visit.id) &&
         app.backupOwnerId !== 'guest' &&
         (photoIds.length
           ? `다음 방문 백업 때 삭제 요청을 보냅니다. ${syncedPhotoDeletion}`
@@ -136,6 +144,7 @@ export default function RegionScreen() {
         regionName={region?.name ?? '방문 지역'}
         photos={photos}
         heldPhotoIds={held}
+        unavailablePhotoIds={unavailable}
         photoAction={(photo) => <AttachmentRecovery key={`repair:${photo.uri}`} photo={photo} />}
         header={
           <View style={{ gap: 16, marginBottom: 16 }}>
@@ -152,7 +161,7 @@ export default function RegionScreen() {
                 <VisitGuide context="region" />
               </View>
             )}
-            {visits.length > 0 && heldByVisit.has(visits[0].id) && (
+            {visits.length > 0 && deletedVisits.has(visits[0].id) && (
               <Text style={{ color: colors.amber }}>
                 가장 최근 방문이 서버에서 삭제됐습니다. 새로 붙이는 사진도 이 기기에만 남습니다.
               </Text>
@@ -183,10 +192,11 @@ export default function RegionScreen() {
                       ? '개발용 방문 입력'
                       : '방문 기록'}
                 </Text>
-                {heldByVisit.has(visit.id) && (
+                {deletedVisits.has(visit.id) && (
                   <Text style={{ color: colors.amber }}>
-                    서버에서 삭제된 방문입니다. 아직 백업하지 못한 사진 {heldByVisit.get(visit.id)}
-                    장이 있어 이 기기에 남아 있습니다.
+                    서버에서 삭제된 방문입니다. 이 방문의 사진은 서버에서 다시 받을 수 없습니다.
+                    {heldByVisit.has(visit.id) &&
+                      ` 아직 백업하지 못한 사진 ${heldByVisit.get(visit.id)}장이 있습니다.`}
                   </Text>
                 )}
                 <Button

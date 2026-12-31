@@ -55,13 +55,23 @@ function Thumbnail({
   );
 }
 
-function PhotoFrame({ photo, label, held }: { photo: Photo; label: string; held: boolean }) {
+function PhotoFrame({
+  photo,
+  label,
+  held,
+  unavailable,
+}: {
+  photo: Photo;
+  label: string;
+  held: boolean;
+  unavailable: boolean;
+}) {
   const [failed, setFailed] = useState(false);
   return (
     <View style={gallery.frame}>
       {failed ? (
         <Text style={styles.body} accessibilityLiveRegion="polite">
-          {photoOpenError(photo.uri, held)}
+          {photoOpenError(photo.uri, held, unavailable)}
         </Text>
       ) : (
         <Image
@@ -80,6 +90,7 @@ export function RegionPhotos({
   regionName,
   photos,
   heldPhotoIds,
+  unavailablePhotoIds,
   photoAction,
   header,
   footer,
@@ -87,6 +98,7 @@ export function RegionPhotos({
   regionName: string;
   photos: Photo[];
   heldPhotoIds?: ReadonlySet<string>;
+  unavailablePhotoIds?: ReadonlySet<string>;
   photoAction?: (photo: Photo) => ReactElement;
   header: ReactElement;
   footer: ReactElement;
@@ -105,6 +117,7 @@ export function RegionPhotos({
       photo={selected}
       label={position(index)}
       held={!!heldPhotoIds?.has(selected.id)}
+      unavailable={!!unavailablePhotoIds?.has(selected.id)}
     />
   );
   return (
@@ -185,7 +198,9 @@ export function RegionPhotos({
                     </View>
                   </View>
                 )}
-                {!heldPhotoIds?.has(selected.id) && photoAction?.(selected)}
+                {!heldPhotoIds?.has(selected.id) &&
+                  !unavailablePhotoIds?.has(selected.id) &&
+                  photoAction?.(selected)}
                 {heldPhotoIds?.has(selected.id) && (
                   <Text style={{ color: colors.amber }}>
                     방문이 서버에서 삭제돼 이 사진의 전송을 보류했습니다.

@@ -3,11 +3,13 @@ import type { VisitBackupState } from '../storage/outbox';
 import { restoredPhotoUri, type RestoreState } from '../storage/restore';
 
 // A restored or attached copy may be the only one on the device.
-export function photoDeletionWarning(heldCount = 0) {
-  const warning =
-    heldCount > 0
-      ? `이 중 ${heldCount}장은 서버에 백업되지 않았습니다. 삭제하면 이 앱에서 다시 받을 수 없습니다.`
-      : '백업하지 않은 사진은 삭제하면 다시 받을 수 없습니다.';
+export function photoDeletionWarning(heldCount = 0, deletedVisitPhotos = heldCount) {
+  let warning = '백업하지 않은 사진은 삭제하면 다시 받을 수 없습니다.';
+  if (deletedVisitPhotos > 0) {
+    const count = deletedVisitPhotos === 1 ? '1장은' : `${deletedVisitPhotos}장 모두`;
+    warning = `서버에서 삭제된 방문입니다. 이 방문의 사진 ${count} 서버에서 다시 받을 수 없습니다.`;
+    if (heldCount) warning += ` 이 중 ${heldCount}장은 미전송입니다.`;
+  }
   return `${warning} 필요한 사진은 앱 밖에도 사본이 있는지 먼저 확인해 주세요. 기기 사진첩은 변경하지 않습니다.`;
 }
 
@@ -15,7 +17,9 @@ export const syncedPhotoDeletion =
   '서버에 삭제가 반영되면 이 방문과 사진은 다시 받을 수 없습니다. 서버에 저장된 사진 파일은 바로 지워지지 않습니다.';
 
 // This only selects help text. Recovery still requires an exact receipt in the repository.
-export function photoOpenError(uri: string, held = false) {
+export function photoOpenError(uri: string, held = false, unavailable = false) {
+  if (unavailable)
+    return '사진을 열 수 없습니다. 서버에서 방문이 삭제되어 이 사진은 다시 받을 수 없습니다. 다른 사본이 있는지 확인해 주세요.';
   if (held)
     return '사진을 열 수 없습니다. 방문이 서버에서 삭제돼 이 사진은 전송되지 않았습니다. 기기 사진첩을 확인해 주세요.';
   const path = uri.startsWith('file://') ? uri.split('/').slice(-2).join('/') : uri;

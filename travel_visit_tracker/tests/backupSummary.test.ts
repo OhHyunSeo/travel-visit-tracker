@@ -13,6 +13,11 @@ import {
 it('explains possible copy loss without promising that a gallery original still exists', () => {
   expect(photoDeletionWarning()).toContain('백업하지 않은 사진');
   expect(photoDeletionWarning(2)).toContain('이 중 2장');
+  expect(photoDeletionWarning(1, 2)).toContain(
+    '이 방문의 사진 2장 모두 서버에서 다시 받을 수 없습니다. 이 중 1장은 미전송입니다.',
+  );
+  expect(photoDeletionWarning(0, 1)).toContain('사진 1장은 서버에서 다시 받을 수 없습니다');
+  expect(photoDeletionWarning(0, 1)).not.toContain('미전송');
   for (const warning of [photoDeletionWarning(), photoDeletionWarning(2)]) {
     expect(warning).toContain('앱 밖에도 사본');
     expect(warning).toContain('기기 사진첩은 변경하지 않습니다');
@@ -40,6 +45,9 @@ it('distinguishes previous downloads from local files without exposing the path'
   const held = photoOpenError('file:///private/example/visit-photos/attachment.jpg', true);
   expect(held).toContain('방문이 서버에서 삭제');
   expect(held).not.toMatch(/백업 사본 확인하기|기록 복원|attachment/);
+  const deleted = photoOpenError('visit-photos/' + name, false, true);
+  expect(deleted).toContain('다른 사본');
+  expect(deleted).not.toMatch(/백업 사본 확인하기|기록 복원/);
 });
 it.each([
   [{ uncheckedPhotos: 2 }, '받은 사진 2장 점검 대기'],
