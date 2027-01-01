@@ -11,7 +11,8 @@ import {
 import { regions, regionPack } from '../../src/data/regions';
 import { useAppStore } from '../../src/store/useAppStore';
 import { VisitGuide } from '../../src/ui/VisitGuide';
-import { colors, styles } from '../../src/ui/theme';
+import { CollectionBadge, ProgressTrack } from '../../src/ui/CollectionProgress';
+import { colors, radius, sizes, space, styles } from '../../src/ui/theme';
 const ids = new Set(regions.map((r) => r.id));
 export default function CollectionScreen() {
   const visits = useAppStore((s) => s.visits);
@@ -28,33 +29,18 @@ export default function CollectionScreen() {
         <Text style={styles.eyebrow}>COLLECT YOUR WORLD</Text>
         <Text style={styles.title}>나의 수집 현황</Text>
         <View style={styles.card}>
-          <View style={{ flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 6 }}>
-            <Text style={[styles.title, { fontSize: 46, lineHeight: 56, color: colors.mint }]}>
-              {stats.count}
-            </Text>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'baseline',
+              flexWrap: 'wrap',
+              gap: space.tight,
+            }}
+          >
+            <Text style={styles.count}>{stats.count}</Text>
             <Text style={styles.body}>/ {stats.total} 지역</Text>
           </View>
-          <View
-            accessible
-            accessibilityRole="progressbar"
-            accessibilityLabel="방문한 지역"
-            accessibilityValue={{
-              min: 0,
-              max: stats.total,
-              now: stats.count,
-              text: `전체 ${stats.total}곳 중 ${stats.count}곳`,
-            }}
-            style={{ height: 8, backgroundColor: colors.border, borderRadius: 4 }}
-          >
-            <View
-              style={{
-                height: 8,
-                width: `${stats.percentage}%`,
-                borderRadius: 4,
-                backgroundColor: colors.mint,
-              }}
-            />
-          </View>
+          <ProgressTrack count={stats.count} total={stats.total} label="방문한 지역" />
           <Text style={styles.body}>
             {stats.percentage.toFixed(1)}% 색칠했어요 · {regionPack.year} 경계 팩 기준
           </Text>
@@ -69,7 +55,7 @@ export default function CollectionScreen() {
             </>
           )}
         </View>
-        <View style={{ gap: 8 }}>
+        <View style={{ gap: space.small }}>
           <Text style={styles.heading} accessibilityRole="header">
             발자국 배지 {stats.earnedCount} / {stats.badges.length}
           </Text>
@@ -86,27 +72,17 @@ export default function CollectionScreen() {
           )}
         </View>
         <View style={sheet.badges}>
-          {stats.badges.map((badge) => {
-            const next = stats.nextBadge?.id === badge.id;
-            const label = badge.earned ? '획득' : next ? '다음 배지' : '미획득';
-            return (
-              <View
-                key={badge.id}
-                accessible
-                accessibilityLabel={`${badge.name}, ${label}, 서로 다른 지역 ${badge.threshold}곳 방문`}
-                style={[styles.card, sheet.badge, next && { borderColor: colors.mint }]}
-              >
-                <Text style={[styles.text, { fontWeight: '600' }]}>
-                  {badge.earned ? '✦' : '◇'} {badge.name}
-                </Text>
-                <Text style={[styles.chipText, !badge.earned && !next && { color: colors.muted }]}>
-                  {badge.threshold}곳 · {label}
-                </Text>
-              </View>
-            );
-          })}
+          {stats.badges.map((badge) => (
+            <CollectionBadge
+              key={badge.id}
+              name={badge.name}
+              threshold={badge.threshold}
+              earned={badge.earned}
+              next={stats.nextBadge?.id === badge.id}
+            />
+          ))}
         </View>
-        <View style={{ gap: 6 }}>
+        <View style={{ gap: space.tight }}>
           <Text style={styles.heading} accessibilityRole="header">
             시·도별 수집 현황
           </Text>
@@ -158,9 +134,7 @@ function ProvinceRow({ group }: { group: ProvinceProgress }) {
             <Text style={styles.text}>{open ? '−' : '＋'}</Text>
           </View>
         </View>
-        <View style={sheet.track}>
-          <View style={[sheet.track, { width: `${percent}%`, backgroundColor: colors.mint }]} />
-        </View>
+        <ProgressTrack count={count} total={total} />
       </Pressable>
       {open && (
         <View style={sheet.expanded}>
@@ -170,7 +144,7 @@ function ProvinceRow({ group }: { group: ProvinceProgress }) {
             const visited = kind === 'collected';
             const label = visited ? '다녀온 곳' : '남은 곳';
             return (
-              <View key={kind} style={{ gap: 8 }}>
+              <View key={kind} style={{ gap: space.small }}>
                 <Text accessibilityRole="header" style={styles.body}>
                   {label} {list.length}곳
                 </Text>
@@ -202,21 +176,24 @@ function ProvinceRow({ group }: { group: ProvinceProgress }) {
 
 const sheet = StyleSheet.create({
   badges: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  badge: { flexGrow: 1, flexBasis: 138, padding: 14, borderRadius: 16, gap: 8 },
-  summary: { minHeight: 56, justifyContent: 'center', gap: 8, paddingVertical: 8 },
-  numbers: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12 },
-  track: { height: 6, borderRadius: 3, backgroundColor: colors.border },
+  summary: {
+    minHeight: 56,
+    justifyContent: 'center',
+    gap: space.small,
+    paddingVertical: space.small,
+  },
+  numbers: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: space.item },
   expanded: { gap: 14, paddingTop: 8, paddingBottom: 18 },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.small },
   district: {
     maxWidth: '100%',
-    minHeight: 48,
-    minWidth: 48,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    minHeight: sizes.touch,
+    minWidth: sizes.touch,
+    paddingHorizontal: space.item,
+    paddingVertical: space.small,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 12,
+    borderRadius: radius.chip,
     justifyContent: 'center',
   },
   visited: { backgroundColor: colors.background, borderColor: colors.mint },

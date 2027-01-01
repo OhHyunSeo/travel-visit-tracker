@@ -66,14 +66,17 @@ function PhotoFrame({
   held,
   unavailable,
   scrollable,
+  failed,
+  onError,
 }: {
   photo: Photo;
   label: string;
   held: boolean;
   unavailable: boolean;
   scrollable: boolean;
+  failed: boolean;
+  onError: () => void;
 }) {
-  const [failed, setFailed] = useState(false);
   return (
     <View style={[gallery.frame, scrollable && failed && gallery.expandError]}>
       {failed ? (
@@ -86,7 +89,7 @@ function PhotoFrame({
           style={StyleSheet.absoluteFill}
           resizeMode="contain"
           accessibilityLabel={label}
-          onError={() => setFailed(true)}
+          onError={onError}
         />
       )}
     </View>
@@ -110,27 +113,42 @@ export function RegionPhotos({
   header: ReactElement;
   footer: ReactElement;
 }) {
-  // Keep the selected photo stable when a newer attachment moves it down the list.
-  const [selectedId, select] = useState<string | null>(null);
+  // The frame moves between parents on rotation. Keep errors with this opening of the photo.
+  const [selection, setSelection] = useState<{
+    id: string;
+    uri: string;
+    failed: boolean;
+  } | null>(null);
+  const select = (photo: Photo) => setSelection({ id: photo.id, uri: photo.uri, failed: false });
+  const close = () => setSelection(null);
   const { fontScale } = useWindowDimensions();
   const [wide, setWide] = useState(false);
   // At large text sizes even the error message can exceed a landscape viewport.
   const largeText = fontScale >= 1.4;
   const sideBySide = wide && !largeText;
   const compactHeader = sideBySide || largeText;
-  const index = photos.findIndex((photo) => photo.id === selectedId);
+  const index = photos.findIndex((photo) => photo.id === selection?.id);
   const selected = photos[index];
-  const close = () => select(null);
+  if (selection && selected?.uri !== selection.uri) {
+    if (selected) select(selected);
+    else close();
+  }
   const position = (i: number) =>
     `${regionName} 사진 ${photos.length}장 중 ${i + 1}번째${heldPhotoIds?.has(photos[i].id) ? ' · 전송 보류' : ''}`;
   const frame = selected && (
     <PhotoFrame
-      key={`frame:${selected.uri}`}
+      key={`frame:${selected.id}:${selected.uri}`}
       photo={selected}
       label={position(index)}
       held={!!heldPhotoIds?.has(selected.id)}
       unavailable={!!unavailablePhotoIds?.has(selected.id)}
       scrollable={!sideBySide}
+      failed={!!selection?.failed}
+      onError={() =>
+        setSelection((current) =>
+          current && current === selection ? { ...current, failed: true } : current,
+        )
+      }
     />
   );
   return (
@@ -152,7 +170,7 @@ export function RegionPhotos({
             photo={photo}
             label={position(i)}
             held={!!heldPhotoIds?.has(photo.id)}
-            open={() => select(photo.id)}
+            open={() => select(photo)}
           />
         )}
       />
@@ -203,7 +221,7 @@ export function RegionPhotos({
                             title="이전 사진"
                             secondary
                             disabled={index === 0}
-                            onPress={() => select(photos[index - 1].id)}
+                            onPress={() => select(photos[index - 1])}
                           />
                         </View>
                         <View style={!largeText && gallery.control}>
@@ -211,7 +229,7 @@ export function RegionPhotos({
                             title="다음 사진"
                             secondary
                             disabled={index === photos.length - 1}
-                            onPress={() => select(photos[index + 1].id)}
+                            onPress={() => select(photos[index + 1])}
                           />
                         </View>
                       </View>

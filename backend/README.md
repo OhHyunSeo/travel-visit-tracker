@@ -74,13 +74,26 @@ DB와 사진 폴더를 따로 둘 때는 `DB_PATH`, `UPLOADS_DIR`을 사용합�
 node scripts/storage-snapshot.js backup "${DB_PATH:?}" "${UPLOADS_DIR:?}" "${BACKUP_DIR:?}"
 node scripts/storage-snapshot.js verify "${BACKUP_DIR:?}"
 node scripts/storage-snapshot.js retention "${BACKUP_DIR:?}"
-node scripts/storage-snapshot.js restore "${BACKUP_DIR:?}" "${RESTORE_DIR:?}"
 ```
 
 `retention`은 합성 시험 백업본에 `verify`를 다시 실행하고, 검증에 성공한 경우에만 삭제된 방문 중 사진이 남은 방문 수(`deletedVisits`), 해당 사진 수(`retainedPhotos`), 원본과 썸네일 파일 수(`originalFiles`, `thumbnailFiles`)를 출력합니다. 방문 ID가 같아도 계정별로 구분하며 기존 지역 사진과 미등록 파일은 집계에서 제외합니다. 백업 시점의 수량만 읽으며 파일을 삭제하거나 보관 기한을 정하지 않습니다.
 
-삭제 전에 만든 백업을 복원하면 당시 방문과 사진이 다시 보일 수 있습니다. 삭제 이후의 백업에도 숨겨진 사진 파일이 포함될 수 있으므로 복원본을 먼저 격리된 환경에서 확인하세요.
+복원할 때는 상황에 맞는 명령 하나를 선택하세요.
 
-명령이 모두 성공하면 별도 시험 서버에서 `DB_PATH`를 `$RESTORE_DIR/database.sqlite`, `UPLOADS_DIR`을 `$RESTORE_DIR/uploads`로 지정합니다. 같은 계정에서 방문과 사진을 열고 삭제한 기록이 계속 숨겨지는지 확인하세요. 실패한 폴더는 사용하지 마세요. 재시도에는 다른 새 경로를 씁니다.
+**현재 DB가 있고 사진 파일만 유실된 경우**에는 `DB_PATH`가 마지막 삭제까지 반영한 동일 서버의 최신 DB인지 먼저 확인합니다. 다음 명령은 현재 DB를 그대로 새 경로에 복사하고 백업에서 사진을 가져옵니다.
+
+```sh
+node scripts/storage-snapshot.js restore-files "${BACKUP_DIR:?}" "${DB_PATH:?}" "${RESTORE_DIR:?}"
+```
+
+방문 변경 내역과 전송 확인 기록, 계정과 사진 연결을 대조합니다. 백업 후 새 사진이 추가되거나 파일명이 바뀌면 중단합니다. 이 경우 현재 사진 목록과 일치하는 백업을 찾으세요. 도구는 입력한 DB보다 더 최근의 삭제가 있는지 알 수 없습니다. 과거 사본에서 복사한 DB를 최신 DB로 지정하지 마세요.
+
+**백업 시점 전체를 확인하는 경우**에는 아래 명령을 격리된 시험 환경에서 사용합니다. 그 뒤에 삭제한 방문·사진이 다시 보일 수 있습니다. 최신 DB나 별도의 삭제 이력을 확보하지 못하면 이 복원본을 서비스에 연결하지 마세요.
+
+```sh
+node scripts/storage-snapshot.js restore "${BACKUP_DIR:?}" "${RESTORE_DIR:?}"
+```
+
+성공하면 별도 시험 서버에서 `DB_PATH`를 `$RESTORE_DIR/database.sqlite`, `UPLOADS_DIR`을 `$RESTORE_DIR/uploads`로 지정합니다. 삭제한 사진이 목록에 없고 원본과 썸네일 모두 404인지, 다른 계정의 정상 사진은 유지되는지 확인하세요. 삭제 이후의 백업에도 숨겨진 사진 파일은 남을 수 있습니다. 실패한 폴더는 사용하지 마세요. 재시도에는 다른 새 경로를 씁니다.
 
 사본에는 버전 3의 DB 전체와 DB에 등록된 방문 사진·기존 지역 사진의 원본과 썸네일이 들어갑니다. 등록되지 않은 파일과 환경 설정은 원래 위치에 남습니다. 계정과 사진이 담긴 사본은 암호화되지 않으므로 시험 자료만 사용하고 외부에 공유하지 마세요. 파일 해시 검사는 복사 오류와 손상을 확인합니다. 출처를 신뢰할 수 있는 사본만 사용하세요.

@@ -57,7 +57,7 @@ function attachments(dbPath) {
 }
 
 // Derive the file list from the database, never from paths supplied by a manifest.
-async function inventory({ dbPath, uploadsDir }, target) {
+async function inventory({ dbPath, uploadsDir }, target, priorDb) {
   await checkSidecars(dbPath);
   await directory(uploadsDir);
   await directory(path.join(uploadsDir, 'thumbnails'));
@@ -66,6 +66,7 @@ async function inventory({ dbPath, uploadsDir }, target) {
   digest.update(dbHash);
   if (target) await fs.copyFile(dbPath, target.dbPath, constants.COPYFILE_EXCL);
   const photos = attachments(target ? target.dbPath : dbPath);
+  if (priorDb) checkHistory(priorDb, target.dbPath);
   for (const { filename, thumbnail_filename, sha256, byte_length } of photos) {
     for (const [dir, name] of [
       ['', filename],
@@ -92,7 +93,54 @@ async function inventory({ dbPath, uploadsDir }, target) {
   return { version: 1, photos: photos.length, sha256: digest.digest('hex') };
 }
 
-async function copyStorage(source, destination, expected) {
+// A whole-store rollback also rolls back deletions. Recover media against an
+// independently trusted current DB, checking continuity before publishing it.
+function checkHistory(earlier, current) {
+  const db = new DatabaseSync(current, { readOnly: true });
+  try {
+    db.prepare('ATTACH DATABASE ? AS prior').run(earlier);
+    const missing = (table, columns = '*') =>
+      db.prepare(`SELECT ${columns} FROM prior.${table}
+                  EXCEPT SELECT ${columns} FROM main.${table} LIMIT 1`).get();
+    if (
+      missing('users', 'id, email, created_at') ||
+      missing('visit_changes') ||
+      missing('visit_sync_operations') ||
+      missing('visit_photo_changes') ||
+      missing('photo_sync_operations') ||
+      missing('visits', 'user_id, id, session_id, region_id, started_at, confirmed_at, source') ||
+      db.prepare(`SELECT user_id,id,deleted_at FROM prior.visits WHERE deleted_at IS NOT NULL
+                  EXCEPT SELECT user_id,id,deleted_at FROM main.visits
+                  LIMIT 1`).get() ||
+      // Sync writes one change for creation or a deletion received first.
+      // A second change can only be deletion of a previously created visit.
+      db.prepare(`WITH history AS (
+                    SELECT user_id, visit_id, MAX(sequence) AS latest, COUNT(*) AS changes
+                    FROM main.visit_changes GROUP BY user_id, visit_id
+                  )
+                  SELECT 1 FROM main.visits v LEFT JOIN history h
+                    ON h.user_id=v.user_id AND h.visit_id=v.id
+                  WHERE h.latest IS NOT v.revision
+                     OR h.changes <> CASE WHEN v.deleted_at IS NOT NULL AND v.source='gps'
+                                          THEN 2 ELSE 1 END
+                  LIMIT 1`).get()
+    )
+      throw new OperatorError('Current database does not preserve the backup history.');
+    // Legacy photos have no content hashes. Require identical bindings in both
+    // directions, including owners and the original/thumbnail file names.
+    for (const table of ['visit_photos', 'photos']) {
+      if (
+        missing(table) ||
+        db.prepare(`SELECT * FROM main.${table} EXCEPT SELECT * FROM prior.${table} LIMIT 1`).get()
+      )
+        throw new OperatorError('Photo records differ. Use a matching file backup.');
+    }
+  } finally {
+    db.close();
+  }
+}
+
+async function copyStorage(source, destination, expected, currentDb) {
   const parent = await fs.realpath(path.dirname(path.resolve(destination)));
   const root = path.join(parent, path.basename(path.resolve(destination)));
   const protectedRoot = await fs.realpath(
@@ -104,9 +152,14 @@ async function copyStorage(source, destination, expected) {
   const target = storage(root);
   const staged = { ...target, dbPath: path.join(root, 'incomplete.sqlite') };
   await fs.mkdir(path.join(target.uploadsDir, 'thumbnails'), { recursive: true, mode: 0o700 });
-  const original = await inventory(source, staged);
+  // Only stage the authoritative DB. Compare the copied media both against it
+  // and against the verified manifest, which includes the older database hash.
+  const original = currentDb
+    ? await inventory({ ...source, dbPath: currentDb }, staged, source.dbPath)
+    : await inventory(source, staged);
   const copied = await inventory(staged);
-  if (original.sha256 !== copied.sha256 || (expected && expected.sha256 !== copied.sha256))
+  const archived = currentDb ? await inventory({ ...staged, dbPath: source.dbPath }) : copied;
+  if (original.sha256 !== copied.sha256 || (expected && expected.sha256 !== archived.sha256))
     throw new OperatorError('Storage copy verification failed.');
   // Publish the database only after the last attachment has been verified.
   await fs.link(staged.dbPath, target.dbPath);
@@ -165,14 +218,24 @@ async function restore(root, destination) {
   const expected = await verify(root);
   return copyStorage(storage(root), destination, expected);
 }
+async function restoreFiles(root, currentDb, destination) {
+  const expected = await verify(root);
+  await checkSidecars(currentDb);
+  const previous = await fs.stat(storage(root).dbPath);
+  const current = await fs.stat(currentDb);
+  if (previous.dev === current.dev && previous.ino === current.ino)
+    throw new OperatorError('Supply the current database separately from the backup.');
+  return copyStorage(storage(root), destination, expected, currentDb);
+}
 async function main([command, ...args]) {
   if (command === 'backup' && args.length === 3)
     return backup({ dbPath: args[0], uploadsDir: args[1] }, args[2]);
   if (command === 'verify' && args.length === 1) return verify(args[0]);
   if (command === 'retention' && args.length === 1) return retention(args[0]);
   if (command === 'restore' && args.length === 2) return restore(args[0], args[1]);
+  if (command === 'restore-files' && args.length === 3) return restoreFiles(...args);
   throw new OperatorError(
-    'Usage: backup DB UPLOADS NEW_DIR | verify BACKUP | retention BACKUP | restore BACKUP NEW_DIR',
+    'Usage: backup DB UPLOADS NEW_DIR | verify BACKUP | retention BACKUP | restore BACKUP NEW_DIR | restore-files BACKUP CURRENT_DB NEW_DIR',
   );
 }
 if (require.main === module)
@@ -186,4 +249,4 @@ if (require.main === module)
       process.exitCode = 1;
     },
   );
-module.exports = { backup, verify, retention, restore, storage };
+module.exports = { backup, verify, retention, restore, restoreFiles, storage };

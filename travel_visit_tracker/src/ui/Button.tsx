@@ -1,5 +1,5 @@
 import { Pressable, Text } from 'react-native';
-import { colors, styles } from './theme';
+import { colors, space, styles } from './theme';
 export function Button({
   title,
   accessibilityLabel,
@@ -7,6 +7,7 @@ export function Button({
   secondary = false,
   disabled = false,
   expanded,
+  selected,
 }: {
   title: string;
   accessibilityLabel?: string;
@@ -14,22 +15,25 @@ export function Button({
   secondary?: boolean;
   disabled?: boolean;
   expanded?: boolean;
+  selected?: boolean;
 }) {
+  const outlined = secondary || selected === false;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled }}
+      accessibilityState={{ disabled, selected }}
       aria-expanded={expanded}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        secondary && styles.secondary,
+        selected !== undefined && { paddingHorizontal: space.item, maxWidth: '100%' },
+        outlined && styles.secondary,
         { opacity: disabled ? 0.45 : pressed ? 0.7 : 1 },
       ]}
     >
-      <Text style={[styles.buttonText, secondary && { color: colors.text }]}>{title}</Text>
+      <Text style={[styles.buttonText, outlined && { color: colors.text }]}>{title}</Text>
     </Pressable>
   );
 }

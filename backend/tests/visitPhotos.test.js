@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID, randomBytes, createHash } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
 const jwt = require('jsonwebtoken');
 const sharp = require('sharp');
 const { createBackend } = require('../src/app');
@@ -314,10 +315,10 @@ it('replays a stored operation after discarding its unread HTTP response', async
   assert.deepEqual(await files(), before);
 });
 
-async function storedPair(value) {
+async function storedPair(value, owner = users[0]) {
   const row = await backend.db.get(
     'SELECT filename,thumbnail_filename FROM visit_photos WHERE user_id=? AND id=?',
-    [users[0], value.id],
+    [owner, value.id],
   );
   return {
     original: path.join(config.uploadsDir, row.filename),
@@ -407,6 +408,108 @@ it('retains metadata, byte hashes and replay receipts after server database clos
   assert.equal((await backend.db.get('PRAGMA user_version')).user_version, 3);
 });
 
+it('recovers files from a pre-deletion backup without reverting the current visit history', async () => {
+  const photo = metadata();
+  const { photo: paths } = await (await upload(photo)).json();
+  assert.equal((await sync([parent], tokens[1])).status, 200);
+  assert.equal((await upload(photo, { token: tokens[1], bytes: otherPng })).status, 200);
+  const other = await storedPair(photo, users[1]);
+  const routes = [
+    [paths.originalPath, otherPng],
+    [paths.thumbnailPath, await fs.readFile(other.thumbnail)],
+  ];
+  await stop();
+  const earlier = path.join(directory, 'before deletion');
+  const current = config;
+  await snapshot.backup(current, earlier);
+  const original = await files(earlier);
+  await start();
+  assert.equal((await removeVisit(parent.entityId)).status, 200);
+  // A deletion can also arrive before the original visit. It has only one change.
+  assert.equal((await removeVisit(randomUUID())).status, 200);
+  assert.equal((await sync([visit()])).status, 200);
+  const latest = await (await request('/api/visits')).json();
+  assert.equal(latest.visits.find((v) => v.id === parent.entityId).deletedAt, epoch + 500000);
+  await stop();
+  const authoritative = await fs.readFile(current.dbPath);
+  await fs.rename(current.uploadsDir, path.join(directory, 'offline files'));
+
+  // Restoring the whole old snapshot would also roll back a confirmed deletion.
+  const stale = path.join(directory, 'isolated baseline');
+  await snapshot.restore(earlier, stale);
+  config = { ...current, ...snapshot.storage(stale) };
+  await start();
+  assert.equal((await (await request('/api/visit-photos')).json()).photos.length, 1);
+  for (const [route] of routes) assert.equal((await request(route)).status, 200);
+  await stop();
+
+  const target = path.join(directory, 'recovered');
+  const tool = path.join(__dirname, '../scripts/storage-snapshot.js');
+  const { stdout } = await execFile(process.execPath, [
+    tool, 'restore-files', earlier, current.dbPath, target,
+  ]);
+  assert.match(stdout, /Registered photos: 2/);
+  config = { ...current, ...snapshot.storage(target) };
+  assert.deepEqual(await fs.readFile(config.dbPath), authoritative);
+  assert.deepEqual(await fs.readFile(current.dbPath), authoritative);
+  assert.deepEqual(await files(earlier), original);
+  await start();
+  assert.deepEqual(await (await request('/api/visits')).json(), latest);
+  assert.deepEqual((await (await request('/api/visit-photos')).json()).photos, []);
+  assert.equal((await upload(photo)).status, 409);
+  for (const [route, expected] of routes) {
+    assert.equal((await request(route)).status, 404);
+    const response = await request(route, { token: tokens[1] });
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
+  }
+});
+
+it('rejects inconsistent current history or photo bindings before publishing a recovered database', async () => {
+  const photo = metadata();
+  assert.equal((await upload(photo)).status, 200);
+  await stop();
+  const earlier = path.join(directory, 'verified');
+  await snapshot.backup(config, earlier);
+  await start();
+  assert.equal((await removeVisit(parent.entityId)).status, 200);
+  await stop();
+  const baseline = await files(earlier);
+  const current = await fs.readFile(config.dbPath);
+  const reject = async (dbPath, error) => {
+    const dest = path.join(directory, randomUUID());
+    await assert.rejects(snapshot.restoreFiles(earlier, dbPath, dest), error);
+    await assert.rejects(fs.stat(snapshot.storage(dest).dbPath), { code: 'ENOENT' });
+  };
+  await reject(snapshot.storage(earlier).dbPath, /separately/);
+  await reject(path.join(directory, 'absent'), { code: 'ENOENT' });
+  for (const [statement, error, ...args] of [
+    ['UPDATE visits SET deleted_at=NULL WHERE deleted_at IS NOT NULL', /history/],
+    ['UPDATE visits SET revision=revision+10 WHERE deleted_at IS NULL', /history/],
+    ["UPDATE users SET email=email || '.unrelated'", /history/],
+    ['DELETE FROM visit_sync_operations', /history/],
+    ['DELETE FROM photo_sync_operations', /history/],
+    ['UPDATE visit_photos SET visit_id=?', /Photo records/, otherParent.entityId],
+  ]) {
+    const copy = path.join(directory, randomUUID());
+    await fs.writeFile(copy, current);
+    const db = new DatabaseSync(copy);
+    try {
+      db.prepare(statement).run(...args);
+    } finally {
+      db.close();
+    }
+    await reject(copy, error);
+  }
+  assert.deepEqual(await files(earlier), baseline);
+  assert.deepEqual(await fs.readFile(config.dbPath), current);
+  await start();
+  assert.equal((await upload(metadata({ visitId: otherParent.entityId }))).status, 200);
+  await stop();
+  await reject(config.dbPath, /Photo records/);
+  assert.deepEqual(await files(earlier), baseline);
+});
+
 it('restores a stopped server to fresh storage with photos, owners, receipts and deletions intact', async () => {
   const value = metadata();
   const saved = await (await upload(value)).json();
@@ -415,6 +518,11 @@ it('restores a stopped server to fresh storage with photos, owners, receipts and
   assert.equal((await upload(metadata({ visitId: otherParent.entityId }))).status, 200);
   assert.equal((await sync([otherParent], tokens[1])).status, 200);
   assert.equal((await upload(shared, { token: tokens[1], bytes: otherPng })).status, 200);
+  const firstPair = await storedPair(shared);
+  const retained = await storedPair(shared, users[1]);
+  const otherThumbnail = await fs.readFile(retained.thumbnail);
+  assert.deepEqual(await fs.readFile(retained.original), otherPng);
+  assert.notDeepEqual(otherThumbnail, await fs.readFile(firstPair.thumbnail));
   assert.equal((await removeVisit(otherParent.entityId)).status, 200);
   const legacy = new FormData();
   legacy.set('region_id', 'gb:legacy');
@@ -454,13 +562,34 @@ it('restores a stopped server to fresh storage with photos, owners, receipts and
     assert.equal((await request(route, { token: tokens[1] })).status, 404);
     assert.equal((await request(route)).status, 200);
   }
-  assert.equal((await request(hidden.photo.originalPath)).status, 404);
-  assert.deepEqual(
-    Buffer.from(await (await request(hidden.photo.originalPath, { token: tokens[1] })).arrayBuffer()),
-    otherPng,
-  );
+  for (const [route, bytes] of [
+    [hidden.photo.originalPath, otherPng],
+    [hidden.photo.thumbnailPath, otherThumbnail],
+  ]) {
+    assert.equal((await request(route)).status, 404);
+    const response = await request(route, { token: tokens[1] });
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  }
   assert.deepEqual(await (await upload(value)).json(), saved);
   assert.deepEqual(await counts(), countsBefore);
+
+  // Count two owners of the same visit ID in a separate snapshot.
+  assert.equal((await removeVisit(otherParent.entityId, tokens[1])).status, 200);
+  await stop();
+  const bothDeleted = path.join(directory, 'both-deleted');
+  assert.equal((await snapshot.backup(config, bothDeleted)).photos, 5);
+  const bothBefore = await files(bothDeleted);
+  assert.deepEqual(await snapshot.retention(bothDeleted), {
+    deletedVisits: 2,
+    retainedPhotos: 3,
+    originalFiles: 3,
+    thumbnailFiles: 3,
+  });
+  assert.deepEqual(await files(bothDeleted), bothBefore);
+  assert.deepEqual(await files(backupDir), snapshotBefore);
+
+  await start();
   assert.equal((await removeVisit(parent.entityId)).status, 200);
   await stop();
   assert.deepEqual(await snapshot.verify(backupDir), manifest);
@@ -530,6 +659,7 @@ it('runs backup, verify, retention and restore with explicit paths and no defaul
   const target = path.join(directory, 'new server');
   await assert.rejects(run('backup'), /Usage/);
   await assert.rejects(run('retention'), /Usage/);
+  await assert.rejects(run('restore-files', copy, target), /Usage/);
   await run('backup', config.dbPath, config.uploadsDir, copy);
   assert.match((await run('verify', copy)).stdout, /Registered photos: 0/);
   assert.deepEqual(JSON.parse((await run('retention', copy)).stdout), {

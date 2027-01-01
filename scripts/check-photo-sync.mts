@@ -1286,10 +1286,22 @@ try {
   assert.deepEqual(guestQueue(), retainedQueue);
   console.log("PASS: guest import with automatic visit backup off/on, GPS revisits, development isolation, repeated restore and retained local attachment");
 
-  // AT-18/19/20: a second login deletes the more recent visit. Lose the reply,
-  // then recover the server from a snapshot before either client can reconcile.
+  // AT-18/19/20: the only available photo backup predates the deletion.
+  const port = (server.address() as { port: number }).port;
+  const stopForSnapshot = async () => {
+    await new Promise<void>((resolve, reject) =>
+      server!.close(error => error ? reject(error) : resolve()));
+    server = undefined;
+    await backend!.close();
+    backend = undefined;
+  };
+  await stopForSnapshot();
+  const earlier = join(directory, "before-delete");
+  await snapshots.backup(originalStorage, earlier);
+  server = await startBackend(originalStorage, port);
   const loginAgain = () => auth.signIn(apiUrl, emptyAccount.user.email, "synthetic-guest-import-password");
   const importedOwner = sessionOwner(emptyAccount);
+  let sourceLogin = await loginAgain();
   restoreSession = await loginAgain();
   assert.equal(sessionOwner(restoreSession), importedOwner);
   await restoredRepository().activateOwner();
@@ -1328,21 +1340,16 @@ try {
   restoreDatabase.close();
   restoreDatabase = new DatabaseSync(restorePath);
 
-  const port = (server.address() as { port: number }).port;
-  await new Promise<void>((resolve, reject) =>
-    server!.close(error => error ? reject(error) : resolve()));
-  server = undefined;
-  await backend!.close();
-  backend = undefined;
+  // Lose the reply, then recover media without reverting the deletion or receipt.
+  await stopForSnapshot();
   const offlineCopy = join(directory, "snapshot");
   const replacement = join(directory, "replacement");
   const inventory = await snapshots.backup(originalStorage, offlineCopy);
-  assert.deepEqual(await snapshots.restore(offlineCopy, replacement), inventory);
+  assert.deepEqual(await snapshots.restoreFiles(earlier, originalStorage.dbPath, replacement), inventory);
   // Preserve the API origin (part of the owner key), but rotate the test secret
   // so both independent clients must authenticate again.
   server = await startBackend(snapshots.storage(replacement), port);
   const initialDownloads = restoreDownloads;
-  let sourceLogin = emptyAccount;
   const pullSource = () => restore(() => source, () => sourceLogin).run(consent(sourceLogin));
   assert.match((await pullSource()).message, /다시 로그인/);
   assert.deepEqual(await source.snapshot(false), beforeDelete);
@@ -1388,7 +1395,7 @@ try {
       }
     }
   }
-  console.log("PASS: two logins, server snapshot recovery, lost deletion ACK, reauthentication, duplicate-free replay and surviving photo");
+  console.log("PASS: two logins, pre-deletion media with current DB, lost deletion ACK, reauthentication, duplicate-free replay and surviving photo");
   assert.deepEqual(accountRows(sessionOwner(accountA)), originalA);
   assert.deepEqual(restoreDatabase.prepare("PRAGMA foreign_key_check").all(), []);
   assert.equal(loads, disposals);

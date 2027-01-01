@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react';
-import { FlatList, Image, Pressable, Text, TextInput, View } from 'react-native';
+import { FlatList, Image, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { regionById } from '../../src/data/regions';
@@ -14,7 +14,7 @@ import { useAuthStore } from '../../src/store/useAuthStore';
 import { pendingRestoreNotice } from '../../src/ui/backupSummary';
 import { Button } from '../../src/ui/Button';
 import { VisitGuide } from '../../src/ui/VisitGuide';
-import { colors, styles } from '../../src/ui/theme';
+import { colors, radius, sizes, space, styles } from '../../src/ui/theme';
 
 const filters = [
   ['all', '전체'],
@@ -89,25 +89,20 @@ const RecordsList = memo(function RecordsList({
                   autoCorrect={false}
                   autoCapitalize="none"
                   returnKeyType="search"
-                  style={[styles.card, styles.text, { minHeight: 48, padding: 12 }]}
+                  style={[
+                    styles.card,
+                    styles.text,
+                    { minHeight: sizes.touch, padding: space.item },
+                  ]}
                 />
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.small }}>
                   {filters.map(([value, label]) => (
-                    <Pressable
+                    <Button
                       key={value}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: filter === value }}
+                      title={label}
+                      selected={filter === value}
                       onPress={() => setFilter(value)}
-                      style={[
-                        styles.button,
-                        { paddingHorizontal: 14 },
-                        filter !== value && styles.secondary,
-                      ]}
-                    >
-                      <Text style={[styles.buttonText, filter !== value && { color: colors.text }]}>
-                        {label}
-                      </Text>
-                    </Pressable>
+                    />
                   ))}
                 </View>
                 <Text style={styles.body} accessibilityLiveRegion="polite">
@@ -157,7 +152,7 @@ const RecordsList = memo(function RecordsList({
           const photo = group.photos[0];
           const regionName = regionById.get(group.regionId)?.name ?? '기록한 지역';
           return (
-            <View style={[styles.card, { marginBottom: 16 }]}>
+            <View style={[styles.card, { marginBottom: space.section }]}>
               <View style={styles.row}>
                 <Text style={[styles.heading, { flexShrink: 1 }]}>{regionName}</Text>
                 {__DEV__ && group.visits.every((visit) => visit.source === 'development') && (
@@ -178,7 +173,7 @@ const RecordsList = memo(function RecordsList({
               {photo && (
                 <Image
                   source={{ uri: photo.uri }}
-                  style={{ height: 160, borderRadius: 12 }}
+                  style={{ height: 160, borderRadius: radius.photo }}
                   accessible
                   accessibilityLabel={`${regionName} 대표 사진`}
                 />
