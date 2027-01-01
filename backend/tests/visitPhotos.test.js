@@ -66,11 +66,11 @@ function request(route, { token = tokens[0], method = 'GET', body } = {}) {
 }
 const sync = (operations, token = tokens[0]) =>
   request('/api/visits/sync', { token, method: 'POST', body: { operations } });
-function removeVisit(id, token = tokens[0]) {
+function removeVisit(id, token = tokens[0], operationId = randomUUID()) {
   return sync(
     [
       {
-        id: randomUUID(),
+        id: operationId,
         entityType: 'visit',
         entityId: id,
         operation: 'delete',
@@ -421,18 +421,52 @@ it('recovers files from a pre-deletion backup without reverting the current visi
   await stop();
   const earlier = path.join(directory, 'before deletion');
   const current = config;
-  await snapshot.backup(current, earlier);
+  const tool = path.join(__dirname, '../scripts/storage-snapshot.js');
+  const run = (...args) => execFile(process.execPath, [tool, ...args]);
+  await run('backup', current.dbPath, current.uploadsDir, earlier);
   const original = await files(earlier);
   await start();
   assert.equal((await removeVisit(parent.entityId)).status, 200);
   // A deletion can also arrive before the original visit. It has only one change.
-  assert.equal((await removeVisit(randomUUID())).status, 200);
+  const late = visit();
+  const deleteId = randomUUID();
+  const replayDelete = () => removeVisit(late.entityId, tokens[0], deleteId);
+  assert.equal((await replayDelete()).status, 200);
+  assert.equal((await sync([late], tokens[1])).status, 200);
   assert.equal((await sync([visit()])).status, 200);
   const latest = await (await request('/api/visits')).json();
+  const otherVisits = await (await request('/api/visits', { token: tokens[1] })).json();
+  assert.equal(latest.visits.find((v) => v.id === late.entityId).deletedAt, epoch + 500000);
+  assert.equal(otherVisits.visits.find((v) => v.id === late.entityId).deletedAt, null);
   assert.equal(latest.visits.find((v) => v.id === parent.entityId).deletedAt, epoch + 500000);
   await stop();
   const authoritative = await fs.readFile(current.dbPath);
   await fs.rename(current.uploadsDir, path.join(directory, 'offline files'));
+  assert.match((await run('verify', earlier)).stdout, /Registered photos: 2/);
+  assert.deepEqual(JSON.parse((await run('retention', earlier)).stdout), {
+    deletedVisits: 0,
+    retainedPhotos: 0,
+    originalFiles: 0,
+    thumbnailFiles: 0,
+  });
+
+  // Keep the change and its receipt, but drop only the first owner's tombstone.
+  const incomplete = path.join(directory, 'missing-visit.sqlite');
+  await fs.writeFile(incomplete, authoritative);
+  const db = new DatabaseSync(incomplete);
+  try {
+    assert.equal(
+      db.prepare('DELETE FROM visits WHERE user_id=? AND id=?').run(users[0], late.entityId).changes,
+      1,
+    );
+  } finally {
+    db.close();
+  }
+  const damaged = await fs.readFile(incomplete);
+  const rejected = path.join(directory, 'incomplete recovery');
+  await assert.rejects(snapshot.restoreFiles(earlier, incomplete, rejected), /history/);
+  await assert.rejects(fs.stat(snapshot.storage(rejected).dbPath), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readFile(incomplete), damaged);
 
   // Restoring the whole old snapshot would also roll back a confirmed deletion.
   const stale = path.join(directory, 'isolated baseline');
@@ -444,10 +478,7 @@ it('recovers files from a pre-deletion backup without reverting the current visi
   await stop();
 
   const target = path.join(directory, 'recovered');
-  const tool = path.join(__dirname, '../scripts/storage-snapshot.js');
-  const { stdout } = await execFile(process.execPath, [
-    tool, 'restore-files', earlier, current.dbPath, target,
-  ]);
+  const { stdout } = await run('restore-files', earlier, current.dbPath, target);
   assert.match(stdout, /Registered photos: 2/);
   config = { ...current, ...snapshot.storage(target) };
   assert.deepEqual(await fs.readFile(config.dbPath), authoritative);
@@ -455,6 +486,10 @@ it('recovers files from a pre-deletion backup without reverting the current visi
   assert.deepEqual(await files(earlier), original);
   await start();
   assert.deepEqual(await (await request('/api/visits')).json(), latest);
+  assert.deepEqual(await (await replayDelete()).json(), { acknowledgedIds: [deleteId] });
+  assert.deepEqual(await (await sync([late])).json(), { acknowledgedIds: [late.id] });
+  assert.deepEqual(await (await request('/api/visits')).json(), latest);
+  assert.deepEqual(await (await request('/api/visits', { token: tokens[1] })).json(), otherVisits);
   assert.deepEqual((await (await request('/api/visit-photos')).json()).photos, []);
   assert.equal((await upload(photo)).status, 409);
   for (const [route, expected] of routes) {

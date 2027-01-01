@@ -16,7 +16,7 @@ import { Button } from '../../src/ui/Button';
 import { VisitGuide } from '../../src/ui/VisitGuide';
 import { RegionPhotos } from '../../src/ui/RegionPhotos';
 import { ScreenBackButton } from '../../src/ui/ScreenBackButton';
-import { colors, styles } from '../../src/ui/theme';
+import { colors, space, styles } from '../../src/ui/theme';
 
 function AttachmentRecovery({ photo }: { photo: Photo }) {
   const app = useAppStore();
@@ -147,15 +147,37 @@ export default function RegionScreen() {
         unavailablePhotoIds={unavailable}
         photoAction={(photo) => <AttachmentRecovery key={`repair:${photo.uri}`} photo={photo} />}
         header={
-          <View style={{ gap: 16, marginBottom: 16 }}>
+          <View style={{ gap: space.section, marginBottom: space.section }}>
             <ScreenBackButton />
             <Text style={styles.eyebrow}>A PIECE OF YOUR JOURNEY</Text>
-            <Text style={styles.title}>{region?.name ?? '지역을 찾을 수 없습니다'}</Text>
-            <Text style={styles.body}>
-              {visits.length
-                ? '수집한 지역 1개 · 재방문도 이 지역에 모아 두었어요'
-                : '아직 방문 기록이 없어요'}
+            <Text style={styles.title} accessibilityRole="header">
+              {region?.name ?? '지역을 찾을 수 없습니다'}
             </Text>
+            {history ? (
+              <View style={{ gap: space.small }}>
+                <Text style={styles.text}>
+                  방문 {visits.length}회 · 사진 {photos.length}장
+                </Text>
+                <Text style={styles.body}>
+                  {visits.length === 1 ? '첫 방문' : '최근 방문'}:{' '}
+                  {new Date(history.lastVisitedAt).toLocaleString('ko-KR')}
+                </Text>
+                {visits.length > 1 && (
+                  <Text style={styles.body}>
+                    첫 방문: {new Date(history.firstVisitedAt).toLocaleString('ko-KR')}
+                  </Text>
+                )}
+                {photos.length === 0 && (
+                  <Text style={styles.body}>
+                    {Platform.OS === 'web'
+                      ? '휴대폰 앱에서 사진을 붙일 수 있어요.'
+                      : '아직 사진이 없어요. 사진을 붙이면 가장 최근 방문에 연결돼요.'}
+                  </Text>
+                )}
+              </View>
+            ) : (
+              <Text style={styles.body}>아직 방문 기록이 없어요</Text>
+            )}
             {region && visits.length === 0 && (
               <View style={styles.card}>
                 <VisitGuide context="region" />

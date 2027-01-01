@@ -114,11 +114,12 @@ function checkHistory(earlier, current) {
                   LIMIT 1`).get() ||
       // Sync writes one change for creation or a deletion received first.
       // A second change can only be deletion of a previously created visit.
+      // A deletion can have no photo or prior visit. Reject orphan changes too.
       db.prepare(`WITH history AS (
                     SELECT user_id, visit_id, MAX(sequence) AS latest, COUNT(*) AS changes
                     FROM main.visit_changes GROUP BY user_id, visit_id
                   )
-                  SELECT 1 FROM main.visits v LEFT JOIN history h
+                  SELECT 1 FROM main.visits v FULL OUTER JOIN history h
                     ON h.user_id=v.user_id AND h.visit_id=v.id
                   WHERE h.latest IS NOT v.revision
                      OR h.changes <> CASE WHEN v.deleted_at IS NOT NULL AND v.source='gps'

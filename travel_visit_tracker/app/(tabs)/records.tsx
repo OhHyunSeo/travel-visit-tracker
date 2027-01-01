@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react';
-import { FlatList, Image, Text, TextInput, View } from 'react-native';
+import { FlatList, Image, Platform, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { regionById } from '../../src/data/regions';
@@ -21,6 +21,40 @@ const filters = [
   ['photos', '사진 있는 곳'],
   ['revisited', '재방문'],
 ] as const;
+
+function RecordCover({
+  photos,
+  regionName,
+}: {
+  photos: RegionHistory['photos'];
+  regionName: string;
+}) {
+  const [index, setIndex] = useState(0);
+  const photo = photos[index];
+  if (!photo) {
+    const message = '대표 사진을 열 수 없어요. ‘사진과 방문 내역 보기’에서 확인해 주세요.';
+    return (
+      <Text
+        style={styles.body}
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={`${regionName} ${message}`}
+      >
+        {message}
+      </Text>
+    );
+  }
+  const handleError = () => setIndex((current) => (current === index ? current + 1 : current));
+  return (
+    <Image
+      key={photo.id}
+      source={{ uri: photo.uri }}
+      style={{ height: 160, borderRadius: radius.photo }}
+      accessible
+      accessibilityLabel={`${regionName} 대표 사진${index ? ' · 이전 사진' : ''}`}
+      onError={handleError}
+    />
+  );
+}
 
 export default function RecordsScreen() {
   const { visits, photos, backupOwnerId, restore } = useAppStore();
@@ -149,7 +183,8 @@ const RecordsList = memo(function RecordsList({
           )
         }
         renderItem={({ item: group }) => {
-          const photo = group.photos[0];
+          // Keep list decoding bounded even when a whole album is unavailable.
+          const covers = group.photos.slice(0, 2);
           const regionName = regionById.get(group.regionId)?.name ?? '기록한 지역';
           return (
             <View style={[styles.card, { marginBottom: space.section }]}>
@@ -170,13 +205,18 @@ const RecordsList = memo(function RecordsList({
                   최근 방문: {new Date(group.lastVisitedAt).toLocaleString('ko-KR')}
                 </Text>
               )}
-              {photo && (
-                <Image
-                  source={{ uri: photo.uri }}
-                  style={{ height: 160, borderRadius: radius.photo }}
-                  accessible
-                  accessibilityLabel={`${regionName} 대표 사진`}
+              {covers.length > 0 ? (
+                <RecordCover
+                  key={JSON.stringify(covers.map(({ id, uri }) => [id, uri]))}
+                  photos={covers}
+                  regionName={regionName}
                 />
+              ) : (
+                <Text style={styles.body}>
+                  {Platform.OS === 'web'
+                    ? '휴대폰 앱에서 이 지역에 사진을 붙일 수 있어요.'
+                    : '지역 상세에서 방문 사진을 붙일 수 있어요.'}
+                </Text>
               )}
               <Button
                 title="사진과 방문 내역 보기"
