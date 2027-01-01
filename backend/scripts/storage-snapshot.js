@@ -143,6 +143,24 @@ async function verify(root) {
     throw new OperatorError('Snapshot verification failed.');
   return result;
 }
+async function retention(root) {
+  await verify(root);
+  const db = new DatabaseSync(storage(root).dbPath, { readOnly: true });
+  try {
+    // Each visits row represents one (user_id, id) pair, even when two owners reuse an ID.
+    const counts = db
+      .prepare(
+        `SELECT COUNT(DISTINCT v.rowid) AS deletedVisits, COUNT(*) AS retainedPhotos,
+                COUNT(p.filename) AS originalFiles, COUNT(p.thumbnail_filename) AS thumbnailFiles
+           FROM visit_photos p JOIN visits v ON v.user_id=p.user_id AND v.id=p.visit_id
+          WHERE v.deleted_at IS NOT NULL`,
+      )
+      .get();
+    return { ...counts };
+  } finally {
+    db.close();
+  }
+}
 async function restore(root, destination) {
   const expected = await verify(root);
   return copyStorage(storage(root), destination, expected);
@@ -151,15 +169,21 @@ async function main([command, ...args]) {
   if (command === 'backup' && args.length === 3)
     return backup({ dbPath: args[0], uploadsDir: args[1] }, args[2]);
   if (command === 'verify' && args.length === 1) return verify(args[0]);
+  if (command === 'retention' && args.length === 1) return retention(args[0]);
   if (command === 'restore' && args.length === 2) return restore(args[0], args[1]);
-  throw new OperatorError('Usage: backup DB UPLOADS NEW_DIR | verify BACKUP | restore BACKUP NEW_DIR');
+  throw new OperatorError(
+    'Usage: backup DB UPLOADS NEW_DIR | verify BACKUP | retention BACKUP | restore BACKUP NEW_DIR',
+  );
 }
 if (require.main === module)
   main(process.argv.slice(2)).then(
-    (result) => console.log('Verified snapshot. Registered photos:', result.photos),
+    (result) => {
+      if (process.argv[2] === 'retention') console.log(JSON.stringify(result));
+      else console.log('Verified snapshot. Registered photos:', result.photos);
+    },
     (error) => {
       console.error(diagnostic(error));
       process.exitCode = 1;
     },
   );
-module.exports = { backup, verify, restore, storage };
+module.exports = { backup, verify, retention, restore, storage };

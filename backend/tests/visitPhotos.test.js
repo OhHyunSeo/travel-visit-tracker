@@ -410,7 +410,11 @@ it('retains metadata, byte hashes and replay receipts after server database clos
 it('restores a stopped server to fresh storage with photos, owners, receipts and deletions intact', async () => {
   const value = metadata();
   const saved = await (await upload(value)).json();
-  const hidden = await (await upload(metadata({ visitId: otherParent.entityId }))).json();
+  const shared = metadata({ visitId: otherParent.entityId });
+  const hidden = await (await upload(shared)).json();
+  assert.equal((await upload(metadata({ visitId: otherParent.entityId }))).status, 200);
+  assert.equal((await sync([otherParent], tokens[1])).status, 200);
+  assert.equal((await upload(shared, { token: tokens[1], bytes: otherPng })).status, 200);
   assert.equal((await removeVisit(otherParent.entityId)).status, 200);
   const legacy = new FormData();
   legacy.set('region_id', 'gb:legacy');
@@ -428,8 +432,16 @@ it('restores a stopped server to fresh storage with photos, owners, receipts and
   const unregistered = path.join(config.uploadsDir, 'unregistered.jpg');
   await fs.writeFile(unregistered, jpeg);
   const manifest = await snapshot.backup(config, backupDir);
-  assert.equal(manifest.photos, 3);
+  assert.equal(manifest.photos, 5);
   assert.deepEqual(await snapshot.verify(backupDir), manifest);
+  const snapshotBefore = await files(backupDir);
+  assert.deepEqual(await snapshot.retention(backupDir), {
+    deletedVisits: 1,
+    retainedPhotos: 2,
+    originalFiles: 2,
+    thumbnailFiles: 2,
+  });
+  assert.deepEqual(await files(backupDir), snapshotBefore);
   assert.deepEqual(await snapshot.restore(backupDir, target), manifest);
   assert.deepEqual(await fs.readFile(unregistered), jpeg);
   assert.deepEqual(await files(snapshot.storage(target).uploadsDir), before);
@@ -443,6 +455,10 @@ it('restores a stopped server to fresh storage with photos, owners, receipts and
     assert.equal((await request(route)).status, 200);
   }
   assert.equal((await request(hidden.photo.originalPath)).status, 404);
+  assert.deepEqual(
+    Buffer.from(await (await request(hidden.photo.originalPath, { token: tokens[1] })).arrayBuffer()),
+    otherPng,
+  );
   assert.deepEqual(await (await upload(value)).json(), saved);
   assert.deepEqual(await counts(), countsBefore);
   assert.equal((await removeVisit(parent.entityId)).status, 200);
@@ -481,8 +497,10 @@ it('refuses an occupied destination, nested copy, unfinished SQLite write or dam
   const copy = snapshot.storage(backupDir);
   const thumbnail = path.join(copy.uploadsDir, 'thumbnails', row.thumbnail_filename);
   await fs.writeFile(thumbnail, 'synthetic corruption');
+  await assert.rejects(snapshot.retention(backupDir), /verification failed/);
   await assert.rejects(snapshot.restore(backupDir, target), /verification failed/);
   await fs.writeFile(path.join(copy.uploadsDir, row.filename), otherPng);
+  await assert.rejects(snapshot.retention(backupDir), /differs from/);
   await assert.rejects(snapshot.restore(backupDir, target), /differs from/);
   await assert.rejects(fs.stat(target), { code: 'ENOENT' });
   assert.deepEqual(await fs.readFile(path.join(config.uploadsDir, row.filename)), png);
@@ -504,16 +522,28 @@ it('does not mark a missing or linked attachment as a complete backup', async ()
   await assert.rejects(snapshot.verify(linked), { code: 'ENOENT' });
 });
 
-it('runs the backup, verify and restore commands with explicit paths and no default data', async () => {
+it('runs backup, verify, retention and restore with explicit paths and no default data', async () => {
   await stop();
   const tool = path.join(__dirname, '../scripts/storage-snapshot.js');
   const run = (...args) => execFile(process.execPath, [tool, ...args], { cwd: directory });
   const copy = path.join(directory, 'copy with space');
   const target = path.join(directory, 'new server');
   await assert.rejects(run('backup'), /Usage/);
+  await assert.rejects(run('retention'), /Usage/);
   await run('backup', config.dbPath, config.uploadsDir, copy);
   assert.match((await run('verify', copy)).stdout, /Registered photos: 0/);
+  assert.deepEqual(JSON.parse((await run('retention', copy)).stdout), {
+    deletedVisits: 0,
+    retainedPhotos: 0,
+    originalFiles: 0,
+    thumbnailFiles: 0,
+  });
   await run('restore', copy, target);
+  await assert.rejects(run('retention', target), (error) => {
+    assert.equal(error.stdout, '');
+    assert.doesNotMatch(error.stderr, /new server/);
+    return true;
+  });
   assert.deepEqual(
     await fs.readFile(snapshot.storage(target).dbPath),
     await fs.readFile(config.dbPath),
@@ -521,6 +551,12 @@ it('runs the backup, verify and restore commands with explicit paths and no defa
   await fs.writeFile(snapshot.storage(copy).dbPath, 'broken');
   await assert.rejects(run('verify', copy));
   await fs.writeFile(path.join(copy, 'trip-painting.snapshot.json'), 'private-synthetic-content');
+  await assert.rejects(run('retention', copy), (error) => {
+    assert.equal(error.stdout, '');
+    assert.match(error.stderr, /manifest is not valid JSON/);
+    assert.doesNotMatch(error.stderr, /private-synthetic-content|copy with space/);
+    return true;
+  });
   await assert.rejects(run('verify', copy), (error) => {
     assert.match(error.stderr, /manifest is not valid JSON/);
     assert.doesNotMatch(error.stderr, /private-synthetic-content|copy with space/);

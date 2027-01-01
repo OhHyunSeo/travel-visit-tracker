@@ -31,12 +31,13 @@ const matchesPhoto = (row: Row | null, photo: RemotePhoto): boolean => {
     return false;
   }
 };
-// Older v5 clients could stop between committing a page of deletions and applying it.
+// Older v5 clients could stop after saving a deletion or holding it for local changes.
 // Run in the database-open transaction, before any owner reads their queue.
 export async function reconcileInterruptedDeletions(db: SqlConnection) {
   const rows = await db.all<Pick<Row, 'id' | 'revision' | 'payload'> & { owner: string }>(
     `SELECT v.owner_id AS owner,v.id,v.revision,v.payload FROM restore_visits v
-      WHERE v.state='pending' AND EXISTS (
+      WHERE (v.state='pending' OR (v.state='blocked' AND v.problem='localChanges'))
+      AND EXISTS (
         SELECT 1 FROM restore_photos p
         WHERE p.owner_id=v.owner_id AND p.state IN ('pending','blocked')
       )`,

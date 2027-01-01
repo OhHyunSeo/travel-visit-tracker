@@ -8,6 +8,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -64,15 +65,17 @@ function PhotoFrame({
   label,
   held,
   unavailable,
+  scrollable,
 }: {
   photo: Photo;
   label: string;
   held: boolean;
   unavailable: boolean;
+  scrollable: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   return (
-    <View style={gallery.frame}>
+    <View style={[gallery.frame, scrollable && failed && gallery.expandError]}>
       {failed ? (
         <Text style={styles.body} accessibilityLiveRegion="polite">
           {photoOpenError(photo.uri, held, unavailable)}
@@ -109,7 +112,12 @@ export function RegionPhotos({
 }) {
   // Keep the selected photo stable when a newer attachment moves it down the list.
   const [selectedId, select] = useState<string | null>(null);
-  const [sideBySide, setSideBySide] = useState(false);
+  const { fontScale } = useWindowDimensions();
+  const [wide, setWide] = useState(false);
+  // At large text sizes even the error message can exceed a landscape viewport.
+  const largeText = fontScale >= 1.4;
+  const sideBySide = wide && !largeText;
+  const compactHeader = sideBySide || largeText;
   const index = photos.findIndex((photo) => photo.id === selectedId);
   const selected = photos[index];
   const close = () => select(null);
@@ -122,6 +130,7 @@ export function RegionPhotos({
       label={position(index)}
       held={!!heldPhotoIds?.has(selected.id)}
       unavailable={!!unavailablePhotoIds?.has(selected.id)}
+      scrollable={!sideBySide}
     />
   );
   return (
@@ -163,7 +172,7 @@ export function RegionPhotos({
               <View
                 style={[gallery.viewer, sideBySide && gallery.landscape]}
                 onLayout={({ nativeEvent: { layout } }) =>
-                  setSideBySide(layout.width >= 480 && layout.height < 480)
+                  setWide(layout.width >= 480 && layout.height < 480)
                 }
               >
                 {sideBySide && frame}
@@ -171,10 +180,12 @@ export function RegionPhotos({
                   <View style={gallery.header}>
                     <Text
                       style={[styles.heading, gallery.caption]}
+                      numberOfLines={compactHeader ? 1 : undefined}
+                      adjustsFontSizeToFit={compactHeader}
                       accessibilityLiveRegion="polite"
                       accessibilityLabel={position(index)}
                     >
-                      {sideBySide ? '' : regionName + ' · '}
+                      {compactHeader ? '' : regionName + ' · '}
                       {index + 1} / {photos.length}
                     </Text>
                     <Button title="닫기" secondary onPress={close} />
@@ -186,8 +197,8 @@ export function RegionPhotos({
                   >
                     {!sideBySide && frame}
                     {photos.length > 1 && (
-                      <View style={gallery.controls}>
-                        <View style={gallery.control}>
+                      <View style={largeText ? gallery.stacked : gallery.controls}>
+                        <View style={!largeText && gallery.control}>
                           <Button
                             title="이전 사진"
                             secondary
@@ -195,7 +206,7 @@ export function RegionPhotos({
                             onPress={() => select(photos[index - 1].id)}
                           />
                         </View>
-                        <View style={gallery.control}>
+                        <View style={!largeText && gallery.control}>
                           <Button
                             title="다음 사진"
                             secondary
@@ -214,7 +225,7 @@ export function RegionPhotos({
                       </Text>
                     )}
                     <Text style={styles.body}>
-                      {sideBySide ? regionName + ' · ' : ''}
+                      {compactHeader ? regionName + ' · ' : ''}
                       {new Date(selected.createdAt).toLocaleDateString('ko-KR')} 첨부
                     </Text>
                   </ScrollView>
@@ -254,6 +265,8 @@ const gallery = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   caption: { flex: 1 },
   frame: { flex: 1, minHeight: 156, alignItems: 'center', justifyContent: 'center' },
+  expandError: { flexBasis: 'auto' },
+  stacked: { gap: 12 },
   controls: { flexDirection: 'row', gap: 12 },
   control: { flex: 1 },
 });

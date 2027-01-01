@@ -73,8 +73,13 @@ DB와 사진 폴더를 따로 둘 때는 `DB_PATH`, `UPLOADS_DIR`을 사용합�
 ```sh
 node scripts/storage-snapshot.js backup "${DB_PATH:?}" "${UPLOADS_DIR:?}" "${BACKUP_DIR:?}"
 node scripts/storage-snapshot.js verify "${BACKUP_DIR:?}"
+node scripts/storage-snapshot.js retention "${BACKUP_DIR:?}"
 node scripts/storage-snapshot.js restore "${BACKUP_DIR:?}" "${RESTORE_DIR:?}"
 ```
+
+`retention`은 합성 시험 백업본에 `verify`를 다시 실행하고, 검증에 성공한 경우에만 삭제된 방문 중 사진이 남은 방문 수(`deletedVisits`), 해당 사진 수(`retainedPhotos`), 원본과 썸네일 파일 수(`originalFiles`, `thumbnailFiles`)를 출력합니다. 방문 ID가 같아도 계정별로 구분하며 기존 지역 사진과 미등록 파일은 집계에서 제외합니다. 백업 시점의 수량만 읽으며 파일을 삭제하거나 보관 기한을 정하지 않습니다.
+
+삭제 전에 만든 백업을 복원하면 당시 방문과 사진이 다시 보일 수 있습니다. 삭제 이후의 백업에도 숨겨진 사진 파일이 포함될 수 있으므로 복원본을 먼저 격리된 환경에서 확인하세요.
 
 명령이 모두 성공하면 별도 시험 서버에서 `DB_PATH`를 `$RESTORE_DIR/database.sqlite`, `UPLOADS_DIR`을 `$RESTORE_DIR/uploads`로 지정합니다. 같은 계정에서 방문과 사진을 열고 삭제한 기록이 계속 숨겨지는지 확인하세요. 실패한 폴더는 사용하지 마세요. 재시도에는 다른 새 경로를 씁니다.
 
