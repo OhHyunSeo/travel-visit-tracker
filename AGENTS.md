@@ -1,34 +1,54 @@
-# Trip Painting development rules
+# 여행색칠 작업 안내
 
-## Start here
+## 어디서 시작할까
 
-- Read `README.md`, `PROGRESS.md`, `PROJECT_PLAN.md`, `docs/CHECKLIST_STATUS.md`, and `docs/RESUME.md` before changing behavior. Newer dated updates take precedence over older reports.
-- The active app is `travel_visit_tracker/`: Expo 57, React Native, TypeScript, Expo Router, Zustand, SQLite, MapLibre and background GPS. This is a visit tracker, with no implemented pedometer or HealthKit/Health Connect integration.
-- `backend/` is a separate Express/SQLite API. The active Expo app does not yet connect login or server synchronization.
-- `prototype_reference/` and `travel_visit_tracker_flutter_backup/` are reference source. Do not install, modify or migrate these folders unless the task specifically needs them.
-
-## Preserve work and data
-
-- Inspect Git status first. Preserve existing edits; do not reset, clean, force-push or initialize Git in a parent folder. Use task branches named `codex/<topic>` based on the latest `origin/master`, and submit a PR targeting `master`.
-- Keep personal DBs, photos, raw device diagnostics, screenshots, credentials, `.env*` values, `.snapshots/`, `.tooling/`, and signing files out of commits. Environment examples contain names and placeholders only. Do not bypass `.gitignore` with `git add -f`.
-- `docs/test-results/` contains local-only evidence, except the tracked cloud-readiness report. Older links to excluded evidence work only on the original PC; use the shared progress summary and do not invent missing evidence.
-- Preserve saved visits, photo associations, owner isolation and outbox transactions. Test with synthetic data. Do not delete or reseed a user's device DB to validate a change.
-- Declare reusable native changes in `app.config.ts` or config plugins. `travel_visit_tracker/ios/` and `android/` are generated and excluded; do not commit machine paths, generated native folders or signing settings.
-- Preserve boundary source/license attribution and distinguish the bundled 2020 development dataset (228 regions) from current official boundaries.
-- Keep measured results, emulator tests and actual-device tests distinct. Do not mark the acceptance gates complete from JS tests or bundle export. Update `PROGRESS.md` and applicable checklists for substantive work.
-- Keep dependency changes focused; commit the associated `package-lock.json`. Do not run forced audit fixes or upgrade the Expo/RN stack incidentally.
-
-## Install and verify
-
-Use Node **24.21.0** from `.nvmrc`. Run commands from the repository root:
+재개할 때는 저장소 루트에서 두 명령을 실행합니다. 두 번째 명령은 완료 개수와 [재개 문서](docs/RESUME.md)의 맨 위 인계만 보여 줍니다. 항목을 알면 뒤에 ID를 붙여 계획과 상태표의 해당 행까지 확인합니다.
 
 ```sh
-bash scripts/setup-cloud.sh
-bash scripts/verify-cloud.sh
+git status --short --branch
+python3 scripts/checklist-status.py
+# 특정 항목을 볼 때
+python3 scripts/checklist-status.py P3-04
 ```
 
-The verifier runs mobile typecheck, ESLint, Vitest, backend syntax/native dependency loading, and production Android/iOS JS/Hermes export. It sets offline Expo mode, does not start a persistent service, and does not read personal databases.
+| 필요한 정보 | 찾아볼 곳 |
+| --- | --- |
+| 사용자가 보는 기능과 앱 실행 | [README](README.md). 앱은 `travel_visit_tracker/`, 선택적 계정·백업 API는 `backend/`에 있습니다. 현재 기록 단위는 GPS 방문입니다. |
+| 작업 범위와 완료 조건 | [개발 계획](PROJECT_PLAN.md)의 해당 ID와 [수용 시험](docs/ACCEPTANCE_TESTS.md)의 해당 기준 |
+| 방문·사진·지도 설계를 바꾼 이유 | [방문 정책](docs/VISIT_POLICY.md), [사진 백업](docs/PHOTO_BACKUP_PLAN.md), [지도 공급원](docs/OFFLINE_MAP_PLAN.md), [지도 요청 제어](docs/OFFLINE_MAP_TRANSPORT.md) 중 해당 문서 |
+| 저장된 근거 또는 이전 실패 | [재개 문서](docs/RESUME.md)에서 날짜·ID·커밋을 검색합니다. 사용자에게 보이는 주요 변화는 [진행 기록](PROGRESS.md)에 있습니다. 10~11월 옛 작업 지침의 정확한 문구는 `git show 02df384:AGENTS.md`로 확인합니다. |
+| 두 작업 폴더의 소유권과 환경 설정 | [병렬 작업](docs/PARALLEL_DEVELOPMENT.md#담당-범위), [개발 환경](docs/DEVELOPMENT_ENVIRONMENT.md), [클라우드 실행](docs/CLOUD_DEVELOPMENT.md) |
 
-For focused iteration use `npm --prefix travel_visit_tracker run check`. If changing the backend, run an isolated temporary-database API smoke check too; the backend currently has no automated test suite. For native configuration changes, report that native rebuild/device verification is still required if unavailable.
+## 작업 채팅 운영
 
-Cloud Linux checks cannot prove signed iOS/Android builds, GPS permission behavior, screen-lock collection, battery behavior, real photos, or future step/health permission integrations. State exactly which commands passed and what remains for a phone.
+- 범위를 지정하지 않은 진행·재개 요청은 `체크리스트 진행`에서 공통·iOS를 맡고 기존 `Android 개발·검증` 채팅에 Android 항목을 한 번 전달합니다. 이미 진행 중이면 중복 전달하지 않습니다. 단순 질문이나 범위가 정해진 요청은 그 범위를 따릅니다.
+- 각 채팅은 자기 작업 폴더에서 목표, 범위, 완료를 판단할 관측 결과를 정하고 한 항목씩 진행합니다. 막힌 항목에는 원인을 남기고 진행 가능한 다음 항목을 찾습니다. 공통 파일의 통합은 기준 커밋과 변경 범위를 확인해 선별합니다. 두 브랜치의 운영 지침이 다르면 다음 Android 인계에 바뀐 규칙과 출처를 함께 전달합니다.
+- 시작과 저장 시 `get_usage_limits`에서 공유 300분 창의 잔여량(`100 - usedPercent`)을 확인합니다. 제공되면 `rateLimitsByLimitId`를 사용하고, 조회할 수 없으면 ‘확인 불가’로 기록합니다. 잔여 **10% 미만** 또는 사용자의 중지·저장 요청은 양쪽에 적용합니다.
+- 중지는 활성 채팅과 작업자에게 즉시 전달합니다. 시작한 범위까지만 정리하고 완료·미실행, 양쪽 로컬·원격 저장점, 확인된 CI 상태, 사용한 서비스의 정리 상태와 다음 행동을 인계합니다. 새 빌드·실험·환경 생성·다운로드·정리나 저장만을 위한 푸시·CI는 시작하지 않습니다. 사용자가 직접 재개할 때까지 대기합니다. 크레딧 구매·한도 초기화·모델 변경은 자동으로 실행하지 않습니다.
+
+## 출시 우선순위와 주간 점검
+
+- 다음 작업은 [첫 버전의 범위](PROJECT_PLAN.md#1-제품-목표와-첫-버전의-범위)와 [필수 수용 시험](docs/ACCEPTANCE_TESTS.md#2-필수-시험-목록)을 기준으로 고릅니다. 출시를 막는 결함과 사용자가 처음부터 끝까지 쓸 수 없는 핵심 기능을 먼저 해결합니다.
+- 같은 조건에서 통과한 검사는 관련 변경이나 새 결함이 있을 때 다시 실행합니다. 추가 예외 검사는 위험도에 따라 후순위로 두고 [상태표](docs/CHECKLIST_STATUS.md)의 해당 항목에 이유와 재개 조건을 남깁니다. 필수 실기기 검사와 배포 후보 회귀 검사는 유지합니다.
+- 지도 작업 중에도 선행 조건이 충족된 서버·동기화와 화면·사용 흐름 개선을 병행합니다. 두 채팅은 담당 파일이 겹치지 않도록 나누고, 기기나 빌드를 기다릴 때는 독립적으로 진행할 수 있는 항목을 먼저 봅니다.
+- 개발을 진행한 주에는 `체크리스트 진행` 채팅에서 양쪽 결과를 모아 주 1회 보고합니다. 전체 완료 수는 공통 [개발 계획](PROJECT_PLAN.md)에서 ID별로 한 번만 집계합니다. 전주 대비 증감, 새로 완료한 ID, 부분 진척, 지연 원인과 다음 우선순위를 구분합니다. 완료 수가 그대로여도 확인한 결과와 남은 조건을 밝힙니다.
+- 한 기능에 작업이 계속 몰려 다른 필수 항목이 밀리면 주간 점검을 기다리지 않고 접근 방식을 재검토합니다. 계속해야 할 출시 위험이 있으면 근거를 남기고, 그렇지 않으면 남은 검사를 기록한 뒤 다음 필수 항목으로 옮깁니다.
+
+## 기록은 어디에 남길까
+
+- [재개 문서](docs/RESUME.md)의 첫 `##` 절에는 현재 항목, 플랫폼별 마지막 결과와 근거 위치, 막힌 이유·미실행 범위, 다음 행동을 짧게 둡니다. 중지 시점의 잔여량·디스크·원격 상태는 날짜가 있는 관측값입니다. 재개하면 필요한 값만 다시 확인합니다.
+- 양쪽이 함께 볼 결과는 첫 절에 요약하고 상세 근거는 한 곳에 둡니다. Android 상세는 해당 작업 폴더의 `docs/ANDROID_PROGRESS.md`를 사용합니다. 결정이 바뀌면 해당 설계 문서에 이유와 영향을, 항목 상태가 바뀌면 [상태표](docs/CHECKLIST_STATUS.md)의 행에 근거 링크를 남깁니다. 완료일 때만 계획의 체크박스를 바꿉니다. 사용자에게 보이는 주요 변화만 진행 기록에 적습니다.
+
+## 실행과 검증
+
+- 정형 집계·비교는 기존 명령으로 실행합니다. 파일·로그는 ID나 실패 단계부터 검색하고 원본은 판정에 필요한 범위까지 넓힙니다. 같은 원인에 대한 수정이 두세 번 실패하면 관측값과 가정을 다시 확인합니다. 별도 작업자는 독립된 검증이나 병렬 담당이 필요한 경우에만 사용합니다.
+- Node 버전은 `.nvmrc`를 따릅니다. 의존성 준비는 `bash scripts/setup-cloud.sh`, 앱은 `npm --prefix travel_visit_tracker run check`, 서버는 `npm --prefix backend test`를 사용합니다. 통합·인계에 필요한 전체 검사는 `bash scripts/verify-cloud.sh`로 실행합니다. 문서 변경은 링크와 상태표를 확인합니다.
+- 재사용한 검사는 소스·환경·입력이 이번 판정과 맞는지 확인하고 새로 실행한 결과와 구분합니다. 호스트, 시뮬레이터·에뮬레이터, 실기기, Release는 각각 실제로 확인한 범위만 기록합니다. JS 번들 검사만으로 G1~G4나 기기 수용을 완료 처리하지 않습니다.
+
+## 코드와 자료 보존
+
+- 기존 편집을 보존합니다. 새 작업 브랜치는 최신 `origin/master`에서 `codex/<topic>`로 만들고 PR 대상은 `master`입니다. 상위 폴더 Git 초기화, reset·clean·강제 푸시는 하지 않습니다.
+- 개인 DB·사진·원시 기기 로그·스크린샷·서명·자격 증명·환경값·`.snapshots/`·`.tooling/`은 커밋에서 제외합니다. 환경 예시는 자리표시자를 씁니다. `git add -f`로 예외를 만들지 않습니다. `docs/test-results/`는 추적 중인 클라우드 준비 보고서 외에는 로컬 증거입니다.
+- 시험에는 격리된 합성 데이터를 사용합니다. 지도 시험에는 별도 앱·저장소와 전용 Android 가상 기기를 사용하고 개인 AVD를 보존합니다. 사용자 DB 초기화와 재시드 없이 방문·사진 연결, 소유자 격리, 전송 대기 트랜잭션을 보존합니다. 공개 지도 공급원 연결은 지도 설계 문서의 전송·사용 조건을 따릅니다. 2020년 개발 경계 228개와 최신 공식 경계를 구분하고 출처·라이선스를 유지합니다.
+- 네이티브 변경은 `app.config.ts`나 config plugin에 둡니다. 생성된 Android·iOS 폴더, 기기 경로와 서명 설정은 제외합니다. 의존성 변경 시 관련 잠금 파일을 함께 반영하며 요청과 무관한 강제 업그레이드는 피합니다. 참고용 `prototype_reference/`와 `travel_visit_tracker_flutter_backup/`은 해당 작업이 필요할 때만 사용합니다.
+- 저장공간은 이번 작업이 만든 재생성 가능한 미사용 자료만 경로와 소유권 확인 후 정리합니다. 원본, 백업, 증거, 다른 작업의 빌드와 캐시는 보존합니다.

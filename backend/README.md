@@ -1,172 +1,112 @@
-# Travel Visit Tracker Backend
+# Trip Painting 서버
 
-Backend service for the Travel Visit Tracker app. Provides GeoJSON boundary data and photo upload functionality.
+휴대폰에 모아 둔 방문과 사진을 백업할 수 있도록 준비하는 서버입니다. 계정 인증, 방문 저장과 사진 접근 보호를 맡습니다. 앱의 선택 로그인, 계정별 기록과 수동 방문 백업을 연결했습니다. 자동 방문 백업은 계정마다 기본 꺼짐이며, 사용자가 켜면 앱을 열어 둔 동안 전송합니다. 사진 첨부본을 보존하는 서버 API와 앱의 수동 전송·전용 확인창을 연결했습니다. **새 사진 native 전송 검증, 자동 사진 전송과 다른 기기 복원은 아직 남아 있습니다.**
 
-## Features
+## 실행하기
 
-- Serve country-specific GeoJSON boundary packs
-- Handle photo uploads with automatic thumbnail generation
-- ETag support for efficient caching
-- CORS enabled for Flutter app
-- Gzip compression for responses
-- Request logging
+Node 24.21.0을 사용합니다. 저장소 루트에서 `bash scripts/setup-cloud.sh`로 설치하고, `npm --prefix backend test`로 검사할 수 있습니다. 검사는 임시 DB와 합성 사진을 사용합니다.
 
-## Installation
+실제 서버를 실행할 때는 다음과 같이 설정하세요.
 
-```bash
-npm ci
+```sh
+cd backend
+cp .env.example .env
+# .env의 JWT_SECRET에 새로운 임의 비밀값을 넣은 뒤
+node --env-file=.env server.js
 ```
 
-Use Node 24.21.0 from the repository `.nvmrc`. For the shared Cloud setup, run `bash scripts/setup-cloud.sh` from the repository root. The current Expo app does not yet use this API for login or synchronization; the Flutter references below describe the earlier client.
+기본 주소는 `127.0.0.1:3000`입니다. `JWT_SECRET`은 최소 32 UTF-8 바이트이며, 값이 없거나 이전 개발 기본값이면 시작하지 않습니다. 실제 비밀값은 Git에 올리지 않습니다.
 
-Local environment names are documented in `.env.example`: `PORT`, `NODE_ENV`, and `JWT_SECRET`. Copy it to `.env`, supply a fresh local secret, then run `node --env-file=.env server.js`. `npm start` and `npm run dev` require variables to be supplied by the shell; they do not load `.env` automatically. Never use the hard-coded development fallback for a real deployment. Cloud mobile tests need no JWT secret.
+DB와 사진 폴더를 따로 둘 때는 `DB_PATH`, `UPLOADS_DIR`을 사용합니다. 접속 주소는 `HOST`, `PORT`, 허용할 브라우저 주소는 `CORS_ORIGINS`로 지정합니다. 전체 설정 이름은 [.env.example](.env.example)에 있습니다.
 
-## Running the Server
+요청 로그에는 HTTP 메서드, 상태 코드, 응답 시간만 남깁니다. 서버를 시작하거나 백업을 확인하다 실패하면 오류 종류와 점검할 항목을 표시합니다. 예를 들어 `ENOENT`가 나오면 인증서와 저장 폴더 경로를 확인하세요. 경로와 설정값은 로그에 출력하지 않습니다.
 
-Development mode (with auto-reload):
-```bash
-npm run dev
+### HTTPS로 시험하기
+
+서버에서 직접 HTTPS를 쓰려면 `TLS_CERT_PATH`에 PEM 인증서 체인, `TLS_KEY_PATH`에 대응하는 PEM 개인 키의 파일 경로를 설정하세요. 파일은 저장소 밖에 보관합니다. 서버는 두 값이 모두 비어 있을 때 로컬 개발용 HTTP를 사용합니다. 하나만 설정하거나 인증서와 키를 읽지 못하면 DB를 열기 전에 시작을 중단합니다.
+
+자동 검사는 임시 인증서로 Mac 내부에서만 실행합니다. 시험 서버를 휴대폰에서 열 때는 접속 주소와 일치하고 기기가 신뢰하는 인증서가 필요합니다. `https://시험서버주소/health` 응답과 계정별 사진 조회를 확인하세요. 외부 시험 서버 연결은 아직 검증하지 않았습니다.
+
+## 방문 백업은 어떻게 처리하나요?
+
+휴대폰은 방문과 전송 작업에 각각 고유 ID를 붙입니다. 서버는 로그인한 계정과 이 ID를 함께 확인합니다. 저장 응답을 받지 못해 같은 작업을 다시 보내도 방문을 중복으로 만들지 않습니다.
+
+삭제한 방문은 삭제 표시를 남깁니다. 오래된 휴대폰에서 이전 방문을 다시 보내거나, 삭제 요청이 원래 방문보다 먼저 도착해도 이를 되살리지 않습니다. 요청 하나의 저장이 실패하면 그 요청의 전체 작업을 취소하고 성공 응답을 보내지 않습니다.
+
+[방문 백업 API 예시](docs/VISIT_BACKUP.md)에 요청 형식과 재시도, 내려받기 방법을 설명했습니다. 앱의 백업 화면과 foreground 시작·복귀 점검에 연결했고, 재시도 시각과 401·409 자동 중단 상태는 기기에 보관합니다. 모바일·서버 전송은 임시 DB와 합성 자료로 검사했습니다. 방문 연결 사진의 서버 기반은 [새 사진 API](docs/VISIT_PHOTOS.md)에 구현했고, 앱 수동 사진 전송과 아직 남은 native 검증·복원은 [사진 보존 계획](../docs/PHOTO_BACKUP_PLAN.md)에 정리했습니다.
+
+## 제공하는 API
+
+인증이 필요한 요청에는 `Authorization: Bearer <access-token>`을 보냅니다. 사진을 읽을 때도 같은 헤더가 필요합니다.
+
+| 요청 | 하는 일 |
+| --- | --- |
+| `GET /health` | 서버 상태 확인 |
+| `POST /api/auth/signup`, `/api/auth/login` | 계정 생성과 로그인 |
+| `GET /api/auth/me` | 현재 계정 확인 |
+| `POST /api/visits/sync` | 방문 저장·삭제 작업을 한 묶음으로 처리 |
+| `GET /api/visits` | 내 방문과 삭제 표시를 페이지로 내려받기 |
+| `POST /api/visit-photos` | 방문·사진·작업 UUID로 첨부본을 중복 없이 저장 |
+| `GET /api/visit-photos` | 활성 방문에 연결된 내 사진 메타데이터 목록 |
+| `GET /api/visit-photos/:id/original`, `GET /api/visit-photos/:id/thumbnail` | 내 활성 방문의 첨부본과 썸네일 조회 |
+| `POST /api/photos` | 내 계정에 사진 업로드 (`file`, `region_id`) |
+| `GET /uploads/:filename`, `/uploads/thumbnails/:filename` | 내 원본 사진과 썸네일 조회 |
+| `GET /api/geojson/:countryCode` | 공개 개발 경계 팩 조회 |
+| `POST /api/trips/sync` | 이전 위치점 API 유지. 현재 앱의 방문 전송에는 사용하지 않음 |
+
+새 비밀번호는 8글자 이상, 72 UTF-8 바이트 이하로 받습니다. 기존 대소문자 이메일과 이전 긴 비밀번호의 로그인은 보존합니다. 새 방문 사진 API는 JPEG·PNG 첨부본을 최대 10MiB·2,500만 픽셀로 검사하고 받은 바이트 그대로 저장하며 200×200 JPEG 썸네일을 따로 만듭니다. 기존 지역 사진 API는 이전처럼 품질 90의 JPEG로 재인코딩합니다. 두 경로를 같은 원본 보존 방식으로 안내하지 않습니다. 타인의 사진과 소유권 정보가 없는 파일은 조회할 수 없습니다.
+
+## 기존 자료는 어떻게 되나요?
+
+서버 DB는 현재 버전 3입니다. 기존 계정·여행·위치점·지역 사진·방문·삭제 표시·처리 영수증을 보존하고 방문 사진·사진 변경 순서·사진 처리 영수증 테이블을 추가합니다. 예전 업로드 중 소유권 정보가 없는 파일은 삭제하거나 임의의 계정에 붙이지 않고 그대로 보관합니다.
+
+인증, 경계 자료, 방문, 사진과 동기화는 `src/`의 각 모듈로 나눴습니다. `src/app.js`가 이를 연결하고 `server.js`가 실행 설정을 읽습니다. 기존 위치점 API는 `legacyTrips.js`에 별도로 남겼습니다.
+
+자동 검사로 반복 전송, 계정 격리, 삭제 보존, DB 갱신과 실패 시 롤백을 확인합니다. 외부 시험 서버 배포와 운영 백업, 로그인 요청 제한은 남아 있습니다. [전체 진행 상황](../PROGRESS.md)을 참고하세요.
+
+## 시험 서버를 새 저장소로 복원하기
+
+백업·복원 전에 시험 서버를 완전히 종료하세요. [저장 도구](scripts/storage-snapshot.js)는 서버가 실행 중인지 자동으로 판별하지 못합니다. SQLite의 임시 파일이 남아 있으면 복사를 중단합니다. 이때 파일을 직접 지우지 말고 서버가 정상 종료됐는지 확인하세요. 명령은 `backend/`에서 실행합니다. 새 경로는 저장소 밖에 지정합니다. 상위 폴더는 미리 있어야 하고 하드 링크가 지원돼야 합니다.
+
+### 사진이 온전할 때 새 백업 만들기
+
+`DB_PATH`와 `UPLOADS_DIR`을 같은 시험 서버의 DB와 사진 폴더로, `BACKUP_DIR`을 아직 없는 새 경로로 지정합니다. **이미 사진이 유실됐다면 이 단계는 건너뛰고 기존 백업을 확인하세요.**
+
+```sh
+node scripts/storage-snapshot.js backup "${DB_PATH:?}" "${UPLOADS_DIR:?}" "${BACKUP_DIR:?}"
 ```
 
-Production mode:
-```bash
-npm start
+### 기존 백업 검증과 수량 확인
+
+`BACKUP_DIR`에 복구에 사용할 **기존 백업 폴더**를 지정합니다. 아래 검사 중 하나라도 실패하면 복구를 중단하세요.
+
+```sh
+node scripts/storage-snapshot.js verify "${BACKUP_DIR:?}"
+node scripts/storage-snapshot.js retention "${BACKUP_DIR:?}"
 ```
 
-The server runs on port 3000 by default. Set the `PORT` environment variable to use a different port.
+`retention`은 합성 시험 백업본에 `verify`를 다시 실행하고, 검증에 성공한 경우에만 삭제된 방문 중 사진이 남은 방문 수(`deletedVisits`), 해당 사진 수(`retainedPhotos`), 원본과 썸네일 파일 수(`originalFiles`, `thumbnailFiles`)를 출력합니다. 방문 ID가 같아도 계정별로 구분하며 기존 지역 사진과 미등록 파일은 집계에서 제외합니다. 백업 시점의 수량만 읽으며 파일을 삭제하거나 보관 기한을 정하지 않습니다.
 
-## API Endpoints
+### 최신 DB가 있고 사진 파일만 유실된 경우
 
-### Health Check
+`DB_PATH`가 마지막 삭제까지 반영한 동일 서버의 최신 DB인지 확인합니다. `RESTORE_DIR`은 기존 백업과 원본에서 분리된 새 경로로 지정합니다. 이 명령은 현재 DB를 새 경로에 복사하고 백업에서 사진을 가져옵니다. 유실된 사진 폴더는 필요하지 않습니다.
 
-**GET** `/health`
-
-Returns server status.
-
-**Response:**
-```json
-{
-  "status": "ok",
-  "timestamp": "2025-11-14T10:30:00.000Z",
-  "service": "travel-visit-tracker-backend"
-}
+```sh
+node scripts/storage-snapshot.js restore-files "${BACKUP_DIR:?}" "${DB_PATH:?}" "${RESTORE_DIR:?}"
 ```
 
-### Get GeoJSON Pack
+도구는 계정별 방문과 변경 내역을 양방향으로 대조하고 전송 확인 기록과 사진 연결을 확인합니다. 변경 내역에 해당하는 방문이나 삭제 표시가 빠졌다면 최신 DB의 무결성을 먼저 확인하세요. 백업 후 새 사진이 추가되거나 파일명이 바뀌면 중단합니다. 이 경우 현재 사진 목록과 일치하는 백업을 찾으세요. 도구는 입력한 DB보다 더 최근의 삭제가 있는지 알 수 없습니다. 과거 사본에서 복사한 DB를 최신 DB로 지정하지 마세요.
 
-**GET** `/api/geojson/:countryCode`
+성공하면 외부와 격리된 시험 서버에서 `DB_PATH`를 `$RESTORE_DIR/database.sqlite`, `UPLOADS_DIR`을 `$RESTORE_DIR/uploads`로 지정합니다. 삭제한 계정의 사진 목록에서 해당 사진이 사라지고 원본과 썸네일 모두 404인지 확인하세요. 다른 계정의 정상 사진은 목록에 남고 원본과 썸네일이 모두 열려야 합니다. 실패한 폴더는 사용하지 마세요. 재시도에는 다른 새 경로를 씁니다.
 
-Retrieves the GeoJSON boundary pack for a specific country.
+### 백업 시점 전체를 따로 확인하는 경우
 
-**Parameters:**
-- `countryCode` (path): 2-3 uppercase letter country code (e.g., KR, US, JP)
+백업 당시의 DB와 파일을 확인할 때만 `RESTORE_DIR`에 별도의 새 경로를 지정하고 격리된 환경에서 아래 명령을 실행합니다. 백업 이후에 삭제한 방문·사진이 다시 보일 수 있습니다. 최신 DB나 별도의 삭제 이력을 확보하지 못하면 이 복원본을 서비스에 연결하지 마세요.
 
-**Headers:**
-- `If-None-Match` (optional): ETag for conditional requests
-
-**Response Headers:**
-- `Content-Type: application/geo+json`
-- `Cache-Control: public, max-age=86400`
-- `ETag: <hash>`
-- `Content-Encoding: gzip`
-
-**Success Response (200):**
-```json
-{
-  "type": "FeatureCollection",
-  "features": [...]
-}
+```sh
+node scripts/storage-snapshot.js restore "${BACKUP_DIR:?}" "${RESTORE_DIR:?}"
 ```
 
-**Not Modified (304):**
-Returns empty body if ETag matches.
+### 사본 보관 시 주의 사항
 
-**Error Responses:**
-- `400`: Invalid country code format
-- `404`: GeoJSON pack not found for country
-- `500`: Server error
-
-### Upload Photo
-
-**POST** `/api/photos`
-
-Uploads a photo and generates a thumbnail.
-
-**Content-Type:** `multipart/form-data`
-
-**Parameters:**
-- `file` (file): Image file (JPEG or PNG, max 10 MB)
-- `region_id` (string): ID of the region to attach photo to
-
-**Success Response (200):**
-```json
-{
-  "url": "http://localhost:3000/uploads/abc123.jpg",
-  "thumbnail_url": "http://localhost:3000/uploads/thumbnails/abc123_thumb.jpg",
-  "region_id": "KR-11-680",
-  "uploaded_at": "2025-11-14T10:30:00.000Z"
-}
-```
-
-**Error Responses:**
-- `400`: No file uploaded, missing region_id, or invalid file type
-- `413`: File too large (> 10 MB)
-- `500`: Server error
-
-## Directory Structure
-
-```
-backend/
-├── server.js           # Main server file
-├── package.json        # Dependencies
-├── data/              # GeoJSON pack files
-│   └── KR_boundaries.geojson
-│   └── US_boundaries.geojson
-│   └── JP_boundaries.geojson
-└── uploads/           # Uploaded photos (auto-created)
-    └── thumbnails/    # Generated thumbnails
-```
-
-## Adding GeoJSON Packs
-
-Place GeoJSON files in the `data/` directory with the naming convention:
-```
-{COUNTRY_CODE}_boundaries.geojson
-```
-
-For example:
-- `KR_boundaries.geojson` for South Korea
-- `US_boundaries.geojson` for United States
-- `JP_boundaries.geojson` for Japan
-
-## Environment Variables
-
-- `PORT`: Server port (default: 3000)
-- `NODE_ENV`: Environment mode (development/production)
-
-## Testing
-
-Test the health endpoint:
-```bash
-curl http://localhost:3000/health
-```
-
-Test GeoJSON endpoint:
-```bash
-curl http://localhost:3000/api/geojson/KR
-```
-
-Test photo upload:
-```bash
-curl -X POST http://localhost:3000/api/photos \
-  -F "file=@photo.jpg" \
-  -F "region_id=KR-11-680"
-```
-
-## Production Deployment
-
-1. Set `NODE_ENV=production`
-2. Configure CORS origin to your Flutter app domain
-3. Use a reverse proxy (nginx) for HTTPS
-4. Consider using S3 or CDN for photo storage
-5. Set up proper logging and monitoring
+사본에는 버전 3의 DB 전체와 DB에 등록된 방문 사진·기존 지역 사진의 원본과 썸네일이 들어갑니다. 등록되지 않은 파일과 환경 설정은 원래 위치에 남습니다. 계정과 사진이 담긴 사본은 암호화되지 않으므로 시험 자료만 사용하고 외부에 공유하지 마세요. 파일 해시 검사는 복사 오류와 손상을 확인합니다. 출처를 신뢰할 수 있는 사본만 사용하세요.

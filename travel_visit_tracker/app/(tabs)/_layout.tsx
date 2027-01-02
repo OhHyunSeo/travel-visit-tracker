@@ -1,6 +1,11 @@
 import { Tabs } from 'expo-router';
-import { Text } from 'react-native';
-import { colors } from '../../src/ui/theme';
+import { tabIcon } from '../../src/ui/TabIcon';
+import { colors, type } from '../../src/ui/theme';
+
+const mapIcon = tabIcon('index');
+const recordsIcon = tabIcon('records');
+const collectionIcon = tabIcon('collection');
+const settingsIcon = tabIcon('settings');
 export default function TabLayout() {
   return (
     <Tabs
@@ -9,35 +14,35 @@ export default function TabLayout() {
         tabBarActiveTintColor: colors.mint,
         tabBarInactiveTintColor: colors.muted,
         tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.border },
-        tabBarLabelStyle: { fontSize: 12 },
+        tabBarLabelStyle: type.label,
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
           title: '내 지도',
-          tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 20 }}>◈</Text>,
+          tabBarIcon: mapIcon,
         }}
       />
       <Tabs.Screen
         name="records"
         options={{
           title: '기록',
-          tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 20 }}>▤</Text>,
+          tabBarIcon: recordsIcon,
         }}
       />
       <Tabs.Screen
         name="collection"
         options={{
           title: '수집 현황',
-          tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 20 }}>✦</Text>,
+          tabBarIcon: collectionIcon,
         }}
       />
       <Tabs.Screen
         name="settings"
         options={{
           title: '설정',
-          tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 20 }}>⚙</Text>,
+          tabBarIcon: settingsIcon,
         }}
       />
     </Tabs>

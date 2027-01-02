@@ -4,11 +4,12 @@ import { boundaryDistance } from '../domain/geometry';
 import { advanceDwell } from '../domain/dwell';
 import type { LocationSample } from '../domain/types';
 import { getRepository } from '../storage/database';
+import type { CollectorGuard } from '../storage/repository';
 
-export async function saveObservations(samples: LocationSample[], shouldProcess?: () => boolean) {
+export async function saveObservations(samples: LocationSample[], collector: CollectorGuard) {
   const repository = await getRepository();
   for (const sample of [...samples].sort((a, b) => a.timestamp - b.timestamp)) {
-    if (shouldProcess && !shouldProcess()) return;
+    if (collector !== 'background' && !collector()) return;
     const region = findRegion(sample.longitude, sample.latitude);
     const observation = {
       ...sample,
@@ -22,7 +23,7 @@ export async function saveObservations(samples: LocationSample[], shouldProcess?
       (previous) => advanceDwell(previous, observation, receivedAt, Crypto.randomUUID),
       Crypto.randomUUID,
       { timestamp: sample.timestamp, accuracy: sample.accuracy, receivedAt },
-      shouldProcess,
+      collector,
     );
   }
 }

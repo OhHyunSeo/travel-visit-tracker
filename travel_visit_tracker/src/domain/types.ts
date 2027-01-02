@@ -6,6 +6,7 @@ export type RegionFeature = Feature<
 >;
 export type Region = {
   id: string;
+  province?: string;
   name: string;
   sourceName: string;
   feature: RegionFeature;
@@ -35,7 +36,7 @@ export type Visit = {
 };
 export type Photo = { id: string; visitId: string; uri: string; createdAt: number };
 export type TrackingStatus =
-  'off' | 'waiting' | 'candidate' | 'confirmed' | 'uncertain' | 'outside';
+  'off' | 'waiting' | 'candidate' | 'confirmed' | 'uncertain' | 'outside' | 'stop-pending';
 export type TrackingDiagnostics = {
   lastSampleAt: number | null;
   accuracyM: number | null;

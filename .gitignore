@@ -27,6 +27,7 @@
 *.sqlite3-wal
 *.sqlite3-journal
 *.sqlite-journal
+trip-painting.snapshot.json
 **/uploads/
 **/personal-data/
 **/exports/
