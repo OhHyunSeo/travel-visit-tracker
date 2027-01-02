@@ -758,6 +758,7 @@ try {
   });
   deadlineOrigin = `http://127.0.0.1:${(deadlineServer.address() as { port: number }).port}`;
   const stateBeforeDeadline = await restoredRepository().restoration.state();
+  assert.equal(stateBeforeDeadline.listIncomplete, false);
   const rowsBeforeDeadline = (await restoredRepository().snapshot(false))
     .photos;
   stalledResponse = "list";
@@ -768,9 +769,10 @@ try {
   assert.equal(partialBytesRead, 16);
   assert.equal(stalledList.downloaded, 0);
   assert.match(stalledList.message, /복원 대기/);
+  // The unfinished-list reminder is the only change. No cursor or queue may advance.
   assert.deepEqual(
     await restoredRepository().restoration.state(),
-    stateBeforeDeadline,
+    { ...stateBeforeDeadline, listIncomplete: true },
   );
   assert.deepEqual(
     (await restoredRepository().snapshot(false)).photos,
@@ -790,6 +792,8 @@ try {
   assert.equal(partialBytesRead, 16);
   assert.equal(stalledDownload.downloaded, 0);
   assert.equal(stalledDownload.pending, 1);
+  // Both lists are now committed. A stalled file is tracked by its queue row instead.
+  assert.equal((await restoredRepository().restoration.state()).listIncomplete, false);
   assert.equal((await readFile(damagedPath)).byteLength, 0);
   assert.deepEqual((await readdir(restoreFiles)).sort(), filesBeforeDeadline);
   assert.deepEqual(

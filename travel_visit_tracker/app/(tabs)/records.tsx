@@ -11,7 +11,7 @@ import {
 } from '../../src/domain/regionHistory';
 import { useAppStore } from '../../src/store/useAppStore';
 import { useAuthStore } from '../../src/store/useAuthStore';
-import { pendingRestoreNotice } from '../../src/ui/backupSummary';
+import { restoreEntry } from '../../src/ui/backupSummary';
 import { Button } from '../../src/ui/Button';
 import { VisitGuide } from '../../src/ui/VisitGuide';
 import { colors, radius, sizes, space, styles } from '../../src/ui/theme';
@@ -57,15 +57,18 @@ function RecordCover({
 }
 
 export default function RecordsScreen() {
-  const { visits, photos, backupOwnerId, restore } = useAppStore();
+  const app = useAppStore();
+  const { visits, photos, backupOwnerId } = app;
   const { session } = useAuthStore();
+  const entry = restoreEntry(session, app);
   const history = useMemo(() => groupRegionHistory(visits, photos), [visits, photos]);
   return (
     <RecordsList
       key={backupOwnerId}
       history={history}
       guest={backupOwnerId === 'guest'}
-      restoreNotice={pendingRestoreNotice(session, backupOwnerId, restore)}
+      restoreNotice={entry?.message}
+      restoreAction={entry?.action}
     />
   );
 }
@@ -75,10 +78,12 @@ const RecordsList = memo(function RecordsList({
   history,
   guest,
   restoreNotice,
+  restoreAction,
 }: {
   history: RegionHistory[];
   guest: boolean;
-  restoreNotice: string | null;
+  restoreNotice?: string;
+  restoreAction?: string;
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<HistoryFilter>('all');
@@ -106,10 +111,12 @@ const RecordsList = memo(function RecordsList({
           <View style={{ gap: 16, marginBottom: 16 }}>
             <Text style={styles.eyebrow}>YOUR FOOTPRINTS</Text>
             <Text style={styles.title}>여행의 기록</Text>
-            {restoreNotice && (
+            {restoreNotice && restoreAction && (
               <View style={styles.card}>
-                <Text style={styles.body}>{restoreNotice}</Text>
-                <Button title="복원 대기 확인하기" secondary onPress={openRestore} />
+                <Text style={styles.body} accessibilityLiveRegion="polite">
+                  {restoreNotice}
+                </Text>
+                <Button title={restoreAction} secondary onPress={openRestore} />
               </View>
             )}
             {history.length > 0 && (

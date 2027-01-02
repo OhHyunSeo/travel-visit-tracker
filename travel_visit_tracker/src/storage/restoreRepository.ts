@@ -113,6 +113,19 @@ export class RestoreRepository {
   private async ensure() {
     await this.db.run('INSERT OR IGNORE INTO restore_state(owner_id) VALUES (?)', this.ownerId);
   }
+  // No queue row exists yet if a list request fails before the first page.
+  private get listingKey() {
+    return `${this.ownerId}:restoreListIncomplete`;
+  }
+  async beginListing(current: Current) {
+    await this.write(current, async () => {
+      await this.ensure();
+      await this.db.run(
+        "INSERT OR IGNORE INTO settings(key,value) VALUES (?, '1')",
+        this.listingKey,
+      );
+    });
+  }
   private async rows(table: 'visits' | 'photos', id: string) {
     return this.db.all<Record<string, SqlValue>>(
       `SELECT * FROM ${table} WHERE owner_id=? AND lower(id)=?`,
@@ -186,13 +199,18 @@ export class RestoreRepository {
   async state(): Promise<RestoreState> {
     return this.read(async () => {
       const s = await this.db.first<{
+        listIncomplete: number;
         visitCursor: number;
         photoCursor: number;
         visitScan: number;
         photoScan: number;
         verifyScan: number;
       }>(
-        'SELECT visit_cursor AS visitCursor,photo_cursor AS photoCursor,visit_scan AS visitScan,photo_scan AS photoScan,verify_scan AS verifyScan FROM restore_state WHERE owner_id=?',
+        `SELECT visit_cursor AS visitCursor,photo_cursor AS photoCursor,visit_scan AS visitScan,
+          photo_scan AS photoScan,verify_scan AS verifyScan,
+          EXISTS(SELECT 1 FROM settings WHERE key=?) AS listIncomplete
+          FROM restore_state WHERE owner_id=?`,
+        this.listingKey,
         this.ownerId,
       );
       const v = await this.db.first<{ count: number; blocked: number }>(
@@ -232,6 +250,7 @@ export class RestoreRepository {
       return {
         ...emptyRestoreState,
         ...s,
+        listIncomplete: !!s?.listIncomplete,
         pendingVisits: v?.count ?? 0,
         pendingPhotos: p?.count ?? 0,
         blockedPhotos: p?.blocked ?? 0,
@@ -337,6 +356,8 @@ export class RestoreRepository {
         valid.cursor,
         this.ownerId,
       );
+      // The last photo page follows all visit pages. Commit this with its cursor.
+      if (!valid.hasMore) await this.db.run('DELETE FROM settings WHERE key=?', this.listingKey);
     });
   }
   private async localChanges(visitId: string) {

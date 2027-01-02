@@ -19,6 +19,10 @@ const app = {
   backup: { pendingVisits: 0, pendingPhotos: 0, lastSuccessAt: null },
   photoBackup: { pendingPhotos: 0, backedUpPhotos: 0 },
   restore: emptyRestoreState,
+  restoreNeedsLogin: false,
+  restoreBusy: false,
+  transferNotice: null as 'restore' | null,
+  transferOwnerId: null as string | null,
   restoreRecords: vi.fn(),
 };
 const route = { intent: 'restore', canGoBack: vi.fn(), back: vi.fn(), replace: vi.fn() };
@@ -63,6 +67,10 @@ beforeEach(() => {
   route.intent = 'restore';
   app.backupOwnerId = sessionOwner(session);
   app.restore = emptyRestoreState;
+  app.restoreNeedsLogin = false;
+  app.restoreBusy = false;
+  app.transferNotice = null;
+  app.transferOwnerId = null;
   app.photoBackup = { pendingPhotos: 0, backedUpPhotos: 0 };
   auth.session = session;
 });
@@ -73,6 +81,37 @@ afterEach(() => {
 function render() {
   return renderToStaticMarkup(createElement(AccountScreen));
 }
+
+it('shows progress instead of prompting for a second restore while receiving a list', () => {
+  app.restoreBusy = true;
+  app.transferOwnerId = app.backupOwnerId;
+  app.transferNotice = 'restore';
+  app.restore = { ...emptyRestoreState, listIncomplete: true };
+  const text = render();
+  expect(buttons.get('기록 받는 중')?.disabled).toBe(true);
+  expect(text).not.toMatch(/복원하기|다 받지 못|이어받습니다/);
+  expect(alert).not.toHaveBeenCalled();
+});
+
+it('keeps a failed list actionable without claiming a pending visit or photo', () => {
+  app.restore = { ...emptyRestoreState, listIncomplete: true };
+  const text = render();
+  expect(text).toContain('이어받습니다');
+  expect(text).not.toContain('복원 대기 방문 0건');
+  buttons.get('기록 복원하기')!.onPress();
+  expect(alert).toHaveBeenCalledOnce();
+  expect(app.restoreRecords).not.toHaveBeenCalled();
+});
+
+it('prioritizes login after a restore 401 even before the saved token expires locally', () => {
+  app.restoreNeedsLogin = true;
+  const text = render();
+  expect(text.indexOf('로그인 정보가 만료')).toBeLessThan(text.indexOf('다시 로그인'));
+  expect([...buttons.keys()].slice(0, 2)).toEqual(['뒤로 가기', '로그인']);
+  expect(buttons.get('기록 복원하기')?.disabled).toBe(true);
+  buttons.get('기록 복원하기')!.onPress();
+  expect(alert).not.toHaveBeenCalled();
+});
 
 it('separates past upload receipts from availability on a deleted visit', () => {
   app.restore = {

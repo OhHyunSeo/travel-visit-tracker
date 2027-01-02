@@ -3,7 +3,7 @@ import type { Session } from '../src/services/authClient';
 import type { VisitBackupResult } from '../src/services/visitBackup';
 import type { VisitBackupState } from '../src/storage/outbox';
 import { emptyRestoreState } from '../src/storage/restore';
-import { backupActivity } from '../src/ui/backupSummary';
+import { backupActivity, restoreEntry } from '../src/ui/backupSummary';
 import type { AppSnapshot } from '../src/domain/types';
 
 const mocks = vi.hoisted(() => ({
@@ -535,6 +535,32 @@ describe('explicit manual photo backup app integration', () => {
     await show(accountB);
     expect(state().transferNotice).toBeNull();
     expect(state().restoreMessage).toBeNull();
+  });
+  it('requires a new login and fresh consent after a restore rejects the current token', async () => {
+    await show(accountA);
+    const state = () => app.getState();
+    mocks.restoreRun.mockResolvedValueOnce({
+      ownerId: owner(accountA),
+      needsLogin: true,
+      message: '다시 로그인해 주세요.',
+    });
+    await state().restoreRecords(expectation(accountA));
+    state().dismissTransferNotice();
+    expect(restoreEntry(accountA, state())?.action).toBe('다시 로그인하기');
+    expect(restoreEntry(accountB, state())).toBeNull();
+    await state().restoreRecords(expectation(accountA));
+    expect(mocks.restoreRun).toHaveBeenCalledOnce();
+    mocks.auth.signIn.mockRejectedValueOnce(new Error('offline'));
+    await state().signIn(accountA.apiUrl, accountA.user.email, 'example');
+    expect(state().restoreNeedsLogin).toBe(true);
+    mocks.auth.signIn.mockImplementationOnce(async () => {
+      mocks.auth.session = { ...accountA, token: 'new' };
+    });
+    await state().signIn(accountA.apiUrl, accountA.user.email, 'example');
+    expect(state().restoreNeedsLogin).toBe(false);
+    expect(state().restoreMessage).toBeNull();
+    await state().restoreRecords(expectation(accountA));
+    expect(mocks.restoreRun).toHaveBeenCalledOnce();
   });
   it('never starts photo backup from refreshing or automatic visit backup', async () => {
     await show(accountA, backupState({ autoEnabled: true }));

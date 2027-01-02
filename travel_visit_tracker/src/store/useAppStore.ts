@@ -134,6 +134,7 @@ type State = AppSnapshot & {
   photoBackupMessage: string | null;
   restore: RestoreState;
   restoreBusy: boolean;
+  restoreNeedsLogin: boolean;
   restoreMessage: string | null;
   transferNotice: 'photo' | 'restore' | null;
   dismissTransferNotice(): void;
@@ -199,6 +200,7 @@ export const useAppStore = create<State>((set, get) => {
     photoBackupMessage: null,
     restore: emptyRestoreState,
     restoreBusy: false,
+    restoreNeedsLogin: false,
     restoreMessage: null,
     transferNotice: null,
     dismissTransferNotice: () => {
@@ -235,6 +237,7 @@ export const useAppStore = create<State>((set, get) => {
               backupMessage: null,
               photoBackupMessage: null,
               restoreMessage: null,
+              restoreNeedsLogin: false,
               transferNotice: null,
             }
           : {}),
@@ -273,7 +276,17 @@ export const useAppStore = create<State>((set, get) => {
         () => (enabled ? startTracking(background) : stopTracking()),
         '위치 수집 상태를 확인하지 못했습니다. 기록 설정을 확인해 주세요.',
       ),
-    signIn: (...args) => action(() => useAuthStore.getState().signIn(...args)),
+    signIn: (...args) =>
+      action(async () => {
+        await useAuthStore.getState().signIn(...args);
+        // Signing back into the same account keeps its queue, not the expired login prompt.
+        if (get().restoreNeedsLogin)
+          set({
+            restoreNeedsLogin: false,
+            restoreMessage: null,
+            ...(get().transferNotice === 'restore' ? { transferNotice: null } : {}),
+          });
+      }),
     logout: () => action(() => useAuthStore.getState().logout()),
     checkAccount: () => action(() => useAuthStore.getState().check()),
     importGuest: (owner) => action(() => useAuthStore.getState().importGuest(owner)),
@@ -404,6 +417,7 @@ export const useAppStore = create<State>((set, get) => {
     restoreRecords: async (renderedAccount, attachment) => {
       if (
         !get().ready ||
+        get().restoreNeedsLogin ||
         get().busy ||
         get().backupBusy ||
         get().photoBackupBusy ||
@@ -425,17 +439,21 @@ export const useAppStore = create<State>((set, get) => {
         transferNotice: attachment ? null : 'restore',
       });
       let message: string | null = null;
+      let needsLogin = false;
       try {
         const result = await restore.run(attachment ? { ...expected, attachment } : expected);
-        if (matchesBackupAccount(expected) && result.ownerId === expected.ownerId)
+        if (matchesBackupAccount(expected) && result.ownerId === expected.ownerId) {
           message = result.message;
+          needsLogin = result.needsLogin === true;
+        }
       } catch {
         if (matchesBackupAccount(expected))
           message = '복원 상태를 확인하지 못했습니다. 기기의 기록은 보관 중입니다.';
       } finally {
         try {
           await get().refresh();
-          if (canShowTransferResult(expected) && message) set({ restoreMessage: message });
+          if (canShowTransferResult(expected) && message)
+            set({ restoreMessage: message, restoreNeedsLogin: needsLogin });
         } catch {
           if (canShowTransferResult(expected))
             set({

@@ -15,6 +15,7 @@ import {
   backupSummary,
   photoDeletionWarning,
   previousTransferMessage,
+  restoreEntry,
   syncedPhotoDeletion,
 } from '../../src/ui/backupSummary';
 import { locationReception, recordingStatus } from '../../src/ui/recordingStatus';
@@ -35,6 +36,7 @@ export default function SettingsScreen() {
   const auth = useAuthStore();
   const summary = backupSummary(auth.session, app.backupOwnerId, app.backup);
   const activity = backupActivity(app);
+  const restore = restoreEntry(auth.session, app);
   const [showPrivacy, setShowPrivacy] = useState(false);
   const scroll = useRef<ScrollView>(null);
   const title = useRef<Text>(null);
@@ -69,9 +71,16 @@ export default function SettingsScreen() {
           기록 설정
         </Text>
         <View style={styles.card}>
-          <Text style={styles.heading}>
+          <Text style={styles.heading} accessibilityRole="header">
             {recording.interrupted || recording.stopPending ? recording.heading : '자동 방문 기록'}
           </Text>
+          {Platform.OS !== 'web' && !recording.stopPending && !recording.interrupted && (
+            <Text style={[styles.chip, styles.chipText]}>
+              {app.recording
+                ? `기록 중 · ${modeLabels[recording.foregroundOnly ? 'foreground' : app.recordingMode]}`
+                : '기록 꺼짐 · 아래에서 방식을 선택하면 시작해요'}
+            </Text>
+          )}
           {!recording.stopPending && (
             <Text style={styles.body}>
               같은 지역에서 5분 동안 위치가 확인되면 지도가 색칠됩니다. 위치가 끊기면 시간을 다시
@@ -126,9 +135,16 @@ export default function SettingsScreen() {
                 </>
               ) : (
                 <>
+                  {summary.kind === 'guest' && (
+                    <Text style={styles.body}>
+                      로그인 없이 시작할 수 있어요. 방문은 이 기기에 저장돼요.
+                    </Text>
+                  )}
+                  <Text style={styles.text} accessibilityRole="header">
+                    이 앱을 보고 있을 때만
+                  </Text>
                   <Text style={styles.body}>
-                    {summary.kind === 'guest' ? '로그인 없이 시작할 수 있어요. ' : ''}
-                    ‘앱을 사용하는 동안’ 위치 접근을 허용해 주세요. 다른 앱으로 옮기거나 화면을
+                    위치 접근을 ‘앱을 사용하는 동안’으로 허용해 주세요. 다른 앱으로 옮기거나 화면을
                     잠그면 기록이 잠시 멈춰요.
                   </Text>
                   <Button
@@ -139,9 +155,13 @@ export default function SettingsScreen() {
                       void app.tracking(true, false);
                     }}
                   />
+                  <Text style={styles.text} accessibilityRole="header">
+                    다른 앱을 쓰거나 화면을 잠가도
+                  </Text>
                   <Text style={styles.body}>
-                    화면 잠금 기록을 켜면 항상 위치 허용을 요청합니다. Android에서는 알림을 허용하면
-                    기록 알림이 표시됩니다. 앱을 강제 종료하면 수집이 중단될 수 있습니다.
+                    위치 접근을 ‘항상’으로 허용해야 해요. 앱을 강제 종료하면 수집이 중단될 수
+                    있어요.
+                    {Platform.OS === 'android' && ' 알림을 허용하면 기록 알림이 표시돼요.'}
                   </Text>
                   <Button
                     title="화면 잠금 중에도 기록"
@@ -187,6 +207,24 @@ export default function SettingsScreen() {
                 보냅니다.
               </Text>
               {summary.notice && <Text style={styles.error}>{summary.notice}</Text>}
+              {restore && (
+                <View style={{ gap: 8 }}>
+                  <Text style={styles.text} accessibilityRole="header">
+                    기록 복원
+                  </Text>
+                  <Text style={styles.body} accessibilityLiveRegion="polite">
+                    {restore.message}
+                  </Text>
+                  <Button
+                    title={restore.action}
+                    secondary
+                    disabled={app.busy}
+                    onPress={() =>
+                      router.push({ pathname: '/account', params: { intent: 'restore' } })
+                    }
+                  />
+                </View>
+              )}
               {app.restore.heldPhotoIds.length > 0 && (
                 <Text style={{ color: colors.amber }}>
                   서버에서 삭제된 방문의 사진 {app.restore.heldPhotoIds.length}장은 이 기기에 남아

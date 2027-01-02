@@ -17,6 +17,7 @@ export type RestoreResult = {
   checked: number;
   pending: number;
   paused: boolean;
+  needsLogin?: boolean;
   message: string;
 };
 export type RestoringRepository = { ownerId: string; restoration: RestoreRepository };
@@ -159,6 +160,8 @@ export class RestoreCoordinator {
         downloaded = repaired = 1;
         return result('백업 사본으로 사진 한 장을 복구했습니다. 기존 파일은 그대로 두었습니다.');
       }
+      await repository.beginListing(current);
+      check();
       let state = await repository.state();
       check();
       let visitsRemain = true;
@@ -346,6 +349,8 @@ export class RestoreCoordinator {
           /* Keep the last known count. */
         }
       }
+      if (current() && error instanceof AuthError && error.status === 401)
+        return { ...result(error.message), needsLogin: true };
       return !current()
         ? result(
             '계정이나 화면 상태가 바뀌어 복원을 멈췄습니다. 대기 작업을 보관했으며 복원을 다시 눌러 이어받을 수 있습니다.',

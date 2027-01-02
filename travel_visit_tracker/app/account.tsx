@@ -21,7 +21,6 @@ export default function AccountScreen() {
   const auth = useAuthStore(),
     app = useAppStore();
   const restoreFirst = useLocalSearchParams<{ intent?: string }>().intent === 'restore';
-  const loginFirst = restoreFirst && !auth.session?.token;
   const restorePhotos = restorePhotoLabels(app.restore);
   const [signup, setSignup] = useState(false);
   const [apiUrl, setApiUrl] = useState(auth.session?.apiUrl ?? '');
@@ -46,6 +45,8 @@ export default function AccountScreen() {
   const input = { style: [styles.text, styles.card], placeholderTextColor: colors.muted };
   const accountOwner = auth.session ? sessionOwner(auth.session) : null;
   const backupVisible = accountOwner !== null && app.backupOwnerId === accountOwner;
+  const needsLogin = backupVisible && app.restoreNeedsLogin;
+  const loginFirst = needsLogin || (restoreFirst && !auth.session?.token);
   const [galleryOwner, setGalleryOwner] = useState<string | null>(null);
   const held = new Set(backupVisible ? app.restore.heldPhotoIds : []);
   const viewingHeld = backupVisible && galleryOwner === accountOwner && held.size > 0;
@@ -95,7 +96,7 @@ export default function AccountScreen() {
     );
   };
   const restoreRecords = () => {
-    if (!auth.session?.token || !backupVisible) return;
+    if (!auth.session?.token || !backupVisible || needsLogin) return;
     const expected = { ownerId: sessionOwner(auth.session), token: auth.session.token };
     Alert.alert(
       '이 계정의 기록을 받을까요?',
@@ -129,6 +130,7 @@ export default function AccountScreen() {
   const notice = backupVisible ? app.transferNotice : null;
   const sending = notice === 'photo';
   const inProgress = notice !== null && activity === notice;
+  const restoring = inProgress && !sending;
   const transferMessage = sending
     ? inProgress
       ? '방문을 확인하고 사진을 전송하고 있습니다. 화면을 열어 두세요.'
@@ -174,15 +176,23 @@ export default function AccountScreen() {
       )}
       <Text style={styles.body}>
         이 계정에 백업한 기록을 받습니다. 이전에 내려받은 사진이 사라지거나 손상되면 새 사본을
-        받습니다. 이 기기에서 직접 붙인 사진은 복원해도 바뀌지 않습니다. 기기에만 있는 기록은
-        다른 기기에서 받을 수 없습니다.
+        받습니다. 이 기기에서 직접 붙인 사진은 복원해도 바뀌지 않습니다. 기기에만 있는 기록은 다른
+        기기에서 받을 수 없습니다.
       </Text>
       {backupVisible ? (
         <>
-          <Text style={styles.body}>
-            복원 대기 방문 {app.restore.pendingVisits}건,{' '}
-            {restorePhotos.queued ?? `사진 ${app.restore.pendingPhotos}건`}
-          </Text>
+          {app.restore.listIncomplete && !restoring && (
+            <Text style={[styles.body, { color: colors.amber }]}>
+              방문과 사진 목록을 다 받지 못했어요. 다시 확인하면 마지막으로 저장한 목록 다음부터
+              이어받습니다.
+            </Text>
+          )}
+          {!app.restore.listIncomplete || app.restore.pendingVisits || app.restore.pendingPhotos ? (
+            <Text style={styles.body}>
+              복원 대기 방문 {app.restore.pendingVisits}건,{' '}
+              {restorePhotos.queued ?? `사진 ${app.restore.pendingPhotos}건`}
+            </Text>
+          ) : null}
           {restorePhotos.separate && <Text style={styles.body}>{restorePhotos.separate}</Text>}
           {app.restore.uncheckedPhotos > 0 && (
             <Text style={styles.body}>
@@ -191,9 +201,7 @@ export default function AccountScreen() {
             </Text>
           )}
           {app.restore.damagedPhotos > 0 && (
-            <Text style={styles.body}>
-              다시 받을 때 기존 파일은 그대로 둡니다.
-            </Text>
+            <Text style={styles.body}>다시 받을 때 기존 파일은 그대로 둡니다.</Text>
           )}
           {app.restore.blocked > 0 && (
             <Text style={styles.body}>
@@ -207,8 +215,8 @@ export default function AccountScreen() {
             <Text style={styles.body}>{app.restoreMessage}</Text>
           )}
           <Button
-            title={activity === 'restore' ? '기록 받는 중' : '기록 복원하기'}
-            disabled={transferDisabled}
+            title={restoring ? '기록 받는 중' : '기록 복원하기'}
+            disabled={transferDisabled || needsLogin}
             onPress={restoreRecords}
           />
         </>
@@ -303,11 +311,15 @@ export default function AccountScreen() {
         <Text style={styles.title}>{restoreFirst ? '백업한 기록 받기' : '내 기록 계정'}</Text>
         {restoreFirst ? (
           <Text style={styles.body}>
-            {!loginFirst
-              ? '계정과 서버를 확인한 뒤 ‘기록 복원하기’를 눌러 주세요.'
-              : auth.session
+            {loginFirst
+              ? auth.session
                 ? '로그인 정보가 만료됐습니다. 복원을 이어가려면 같은 계정으로 다시 로그인해 주세요.'
-                : '기록을 백업한 계정으로 로그인해 주세요. 로그인만으로는 복원이 시작되지 않습니다.'}
+                : '기록을 백업한 계정으로 로그인해 주세요. 로그인만으로는 복원이 시작되지 않습니다.'
+              : restoring
+                ? '기록을 받고 있어요. 완료될 때까지 앱을 열어 두세요.'
+                : activity !== null
+                  ? '진행 중인 작업이 끝나면 복원할 수 있어요.'
+                  : '계정과 서버를 확인한 뒤 ‘기록 복원하기’를 눌러 주세요.'}
             {'\n'}계정을 바꾸면 자동 기록이 멈춥니다. 게스트 기록은 별도로 보관합니다.
           </Text>
         ) : (
@@ -318,6 +330,9 @@ export default function AccountScreen() {
           </Text>
         )}
         {auth.notice && <Text style={styles.body}>{auth.notice}</Text>}
+        {needsLogin && !restoreFirst && (
+          <Text style={styles.body}>기록을 이어받으려면 같은 계정으로 다시 로그인해 주세요.</Text>
+        )}
         {loginFirst && loginForm}
         {restoreFirst && !loginFirst && restoreCard}
         {auth.session && (

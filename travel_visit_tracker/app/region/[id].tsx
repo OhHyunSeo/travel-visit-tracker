@@ -49,6 +49,12 @@ function AttachmentRecovery({ photo }: { photo: Photo }) {
     };
   }, [owner, session, busy, photo.id, photo.uri, photo.visitId, photo.createdAt]);
   if (!session?.token || owner !== sessionOwner(session) || !candidate || busy) return null;
+  if (app.restoreNeedsLogin)
+    return (
+      <Text style={styles.body}>
+        백업 사본을 확인하려면 계정 설정에서 같은 계정으로 다시 로그인해 주세요.
+      </Text>
+    );
   const expected = { ownerId: owner, token: session.token };
   const recover = async () => {
     await app.restoreRecords(expected, candidate);

@@ -412,12 +412,16 @@ it('recovers files from a pre-deletion backup without reverting the current visi
   const photo = metadata();
   const { photo: paths } = await (await upload(photo)).json();
   assert.equal((await sync([parent], tokens[1])).status, 200);
-  assert.equal((await upload(photo, { token: tokens[1], bytes: otherPng })).status, 200);
+  const otherUpload = await upload(photo, { token: tokens[1], bytes: otherPng });
+  assert.equal(otherUpload.status, 200);
+  const { photo: otherPhoto } = await otherUpload.json();
   const other = await storedPair(photo, users[1]);
-  const routes = [
-    [paths.originalPath, otherPng],
-    [paths.thumbnailPath, await fs.readFile(other.thumbnail)],
-  ];
+  const otherThumbnail = await fs.readFile(other.thumbnail);
+  const listPhotos = async (token) => {
+    const response = await request('/api/visit-photos', { token });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
   await stop();
   const earlier = path.join(directory, 'before deletion');
   const current = config;
@@ -436,6 +440,14 @@ it('recovers files from a pre-deletion backup without reverting the current visi
   assert.equal((await sync([visit()])).status, 200);
   const latest = await (await request('/api/visits')).json();
   const otherVisits = await (await request('/api/visits', { token: tokens[1] })).json();
+  const otherPhotos = await listPhotos(tokens[1]);
+  assert.equal(otherPhoto.id, photo.id);
+  assert.equal(otherPhoto.visitId, parent.entityId);
+  assert.equal(otherPhoto.createdAt, Number(photo.createdAt));
+  assert.equal(otherPhoto.sha256, digest(otherPng));
+  assert.equal(otherPhoto.byteLength, otherPng.length);
+  assert.equal(otherPhoto.mimeType, 'image/png');
+  assert.deepEqual(otherPhotos, { photos: [otherPhoto], cursor: otherPhoto.revision, hasMore: false });
   assert.equal(latest.visits.find((v) => v.id === late.entityId).deletedAt, epoch + 500000);
   assert.equal(otherVisits.visits.find((v) => v.id === late.entityId).deletedAt, null);
   assert.equal(latest.visits.find((v) => v.id === parent.entityId).deletedAt, epoch + 500000);
@@ -473,8 +485,9 @@ it('recovers files from a pre-deletion backup without reverting the current visi
   await snapshot.restore(earlier, stale);
   config = { ...current, ...snapshot.storage(stale) };
   await start();
-  assert.equal((await (await request('/api/visit-photos')).json()).photos.length, 1);
-  for (const [route] of routes) assert.equal((await request(route)).status, 200);
+  assert.equal((await listPhotos(tokens[0])).photos.length, 1);
+  for (const route of [paths.originalPath, paths.thumbnailPath])
+    assert.equal((await request(route)).status, 200);
   await stop();
 
   const target = path.join(directory, 'recovered');
@@ -490,9 +503,15 @@ it('recovers files from a pre-deletion backup without reverting the current visi
   assert.deepEqual(await (await sync([late])).json(), { acknowledgedIds: [late.id] });
   assert.deepEqual(await (await request('/api/visits')).json(), latest);
   assert.deepEqual(await (await request('/api/visits', { token: tokens[1] })).json(), otherVisits);
-  assert.deepEqual((await (await request('/api/visit-photos')).json()).photos, []);
   assert.equal((await upload(photo)).status, 409);
-  for (const [route, expected] of routes) {
+  assert.deepEqual((await listPhotos(tokens[0])).photos, []);
+  const recoveredPhotos = await listPhotos(tokens[1]);
+  assert.deepEqual(recoveredPhotos, otherPhotos);
+  const [recovered] = recoveredPhotos.photos;
+  for (const [route, expected] of [
+    [recovered.originalPath, otherPng],
+    [recovered.thumbnailPath, otherThumbnail],
+  ]) {
     assert.equal((await request(route)).status, 404);
     const response = await request(route, { token: tokens[1] });
     assert.equal(response.status, 200);

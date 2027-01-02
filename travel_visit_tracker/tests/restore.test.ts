@@ -337,6 +337,41 @@ describe('explicit recovery of one previously uploaded attachment', () => {
   });
 });
 describe('manual restoration coordinator', () => {
+  it.each(['/api/visits', '/api/visit-photos'])(
+    'keeps a manual way back to a failed %s page even with no queued rows',
+    async (path) => {
+      const original = send.getMockImplementation()!;
+      send.mockImplementation(async (...args) =>
+        new URL(String(args[0])).pathname === path
+          ? new Response(null, { status: 500 })
+          : original(...args),
+      );
+      expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 0 });
+      const reopened = new Repository(adapter(f.db), owner);
+      const state = await reopened.restoration.state();
+      expect(state).toMatchObject({
+        listIncomplete: true,
+        visitCursor: path === '/api/visits' ? 0 : visits[0].revision,
+        pendingVisits: 0,
+        pendingPhotos: 0,
+      });
+      expect(pendingRestoreNotice(session, owner, state)).toContain('목록');
+      const other = new Repository(adapter(f.db), 'other');
+      expect((await other.restoration.state()).listIncomplete).toBe(false);
+      expect(pendingRestoreNotice(session, 'other', state)).toBeNull();
+      expect(send).toHaveBeenCalledTimes(path === '/api/visits' ? 1 : 2);
+
+      send.mockImplementation(original);
+      send.mockClear();
+      expect(await coordinator.run(consent)).toMatchObject({ downloaded: 1, pending: 0 });
+      expect(new URL(String(send.mock.calls[0][0])).searchParams.get('after')).toBe(
+        String(state.visitCursor),
+      );
+      expect((await reopened.restoration.state()).listIncomplete).toBe(false);
+      expect(pendingRestoreNotice(session, owner, await reopened.restoration.state())).toBeNull();
+      expect(stage).toHaveBeenCalledTimes(1);
+    },
+  );
   it('gets visits before photos, checks file bytes, and skips every file on a repeated run', async () => {
     expect(await coordinator.run(consent)).toMatchObject({
       downloaded: 1,
@@ -467,7 +502,10 @@ describe('manual restoration coordinator', () => {
         ? new Response(null, { status })
         : original(...args),
     );
-    expect(await coordinator.run(consent)).toMatchObject({ downloaded: 0, pending: 2 });
+    const result = await coordinator.run(consent);
+    expect(result).toMatchObject({ downloaded: 0, pending: 2 });
+    expect(!!result.needsLogin).toBe(status === 401);
+    expect((await f.repo.restoration.state()).listIncomplete).toBe(false);
     expect(send).toHaveBeenCalledTimes(3);
   });
   it('reports only 404s still pending after a local deletion during download', async () => {
@@ -812,7 +850,10 @@ describe('manual restoration coordinator', () => {
     expect(result.pending).toBe(0);
     const state = await f.repo.restoration.state();
     expect(state).toMatchObject({ visitCursor: 2, photoCursor: 1, pendingPhotos: 0, blocked: 0 });
-    expect(pendingRestoreNotice(session, owner, state)).toBeNull();
+    // The list is incomplete, but the deleted photo is no longer a pending item.
+    const notice = pendingRestoreNotice(session, owner, state);
+    expect(notice).toContain('목록');
+    expect(notice).not.toMatch(/복원 대기|1장/);
     expect((await f.repo.snapshot(false)).visits).toEqual([]);
     expect(await f.repo.restoration.nextPhotos()).toEqual([]);
     expect(stage).not.toHaveBeenCalled();
@@ -823,6 +864,7 @@ describe('manual restoration coordinator', () => {
       paused: true,
     });
     expect(send).not.toHaveBeenCalled();
+    expect((await f.repo.restoration.state()).listIncomplete).toBe(false);
     const first = coordinator.run(consent),
       second = coordinator.run(consent);
     expect(second).toBe(first);

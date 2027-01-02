@@ -63,6 +63,8 @@ export function pendingRestoreNotice(
   const { pendingVisits, pendingPhotos, blocked, uncheckedPhotos } = state;
   const photos = restorePhotoLabels(state);
   const lines: string[] = [];
+  if (state.listIncomplete)
+    lines.push('서버에서 방문과 사진 목록을 다 받지 못했어요. 계정에서 이어받을 수 있어요.');
   if (pendingVisits || pendingPhotos) {
     const counts = [
       pendingVisits && `방문 ${pendingVisits}건`,
@@ -89,6 +91,29 @@ export function backupActivity(app: {
   if (app.transferOwnerId !== app.backupOwnerId) return 'previous';
   if (app.backupBusy) return 'visit';
   return app.photoBackupBusy ? 'photo' : 'restore';
+}
+
+export function restoreEntry(
+  session: Session | null,
+  app: Parameters<typeof backupActivity>[0] & {
+    restore: RestoreState;
+    restoreNeedsLogin: boolean;
+    transferNotice: 'photo' | 'restore' | null;
+  },
+) {
+  if (!session || sessionOwner(session) !== app.backupOwnerId) return null;
+  if (app.transferNotice === 'restore' && backupActivity(app) === 'restore')
+    return {
+      message: '기록을 받고 있어요. 완료될 때까지 앱을 열어 두세요.',
+      action: '복원 진행 확인하기',
+    };
+  const notice = pendingRestoreNotice(session, app.backupOwnerId, app.restore);
+  if (app.restoreNeedsLogin || (!session.token && notice))
+    return {
+      message: '기록을 이어받으려면 같은 계정으로 다시 로그인해 주세요.',
+      action: '다시 로그인하기',
+    };
+  return notice ? { message: notice, action: '복원 대기 확인하기' } : null;
 }
 
 export const previousTransferMessage =

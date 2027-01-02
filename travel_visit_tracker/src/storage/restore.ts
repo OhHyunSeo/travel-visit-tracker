@@ -22,6 +22,7 @@ export const restoredPhotoUri = (uri: string): boolean =>
     uri,
   );
 export type RestoreState = {
+  listIncomplete: boolean;
   visitCursor: number;
   photoCursor: number;
   visitScan: number;
@@ -43,6 +44,7 @@ export type RestoreState = {
   queuedRepairs: number;
 };
 export const emptyRestoreState: RestoreState = {
+  listIncomplete: false,
   visitCursor: 0,
   photoCursor: 0,
   visitScan: 0,
